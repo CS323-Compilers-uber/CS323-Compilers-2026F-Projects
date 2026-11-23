@@ -1,0 +1,71 @@
+CASES 10
+=== SOURCE ===
+int x;
+int y;
+int show(int x) {
+    write(x);
+    {
+        int x;
+        x = 100;
+        write(x);
+    }
+    write(x);
+    return x;
+}
+int main0() {
+    x = read();
+    y = 10;
+    write(show(x + 1));
+    write(y);
+    int y;
+    y = read();
+    write(y);
+    {
+        int x;
+        x = y * 2;
+        write(x);
+        {
+            int y;
+            y = x + 1;
+            write(y);
+        }
+        write(y);
+    }
+    write(x);
+    int i;
+    i = 0;
+    while (i < 3) {
+        int t;
+        t = i * 10 + x;
+        write(t);
+        i = i + 1;
+    }
+    if (x > 0) {
+        int x;
+        x = -1;
+        write(x);
+    }
+    write(x);
+    return 0;
+}
+=== INPUT 1 ===
+1 2
+=== INPUT 2 ===
+-5 7
+=== INPUT 3 ===
+0 0
+=== INPUT 4 ===
+10 -10
+=== INPUT 5 ===
+3 3
+=== INPUT 6 ===
+-1 100
+=== INPUT 7 ===
+42 1
+=== INPUT 8 ===
+7 -7
+=== INPUT 9 ===
+100 50
+=== INPUT 10 ===
+-9 -9
+=== END ===

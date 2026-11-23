@@ -1,0 +1,50 @@
+CASES 10
+=== SOURCE ===
+int trace(int v) {
+    write(v);
+    return v;
+}
+int sub(int a, int b) {
+    return a - b;
+}
+int main0() {
+    int a[3];
+    int x;
+    int y;
+    write(read() - read());
+    write(sub(read(), read()));
+    a[0] = 0;
+    a[1] = 0;
+    a[2] = 0;
+    a[read()] = read();
+    write(a[0]);
+    write(a[1]);
+    write(a[2]);
+    x = y = read();
+    write(x);
+    write(y);
+    write(trace(1) + trace(2) * trace(3));
+    write(sub(trace(4), trace(5)));
+    return 0;
+}
+=== INPUT 1 ===
+10 3 10 3 0 5 7
+=== INPUT 2 ===
+3 10 3 10 1 6 8
+=== INPUT 3 ===
+-4 -6 -4 -6 2 7 9
+=== INPUT 4 ===
+0 0 0 0 0 0 0
+=== INPUT 5 ===
+1 2 3 4 2 1 5
+=== INPUT 6 ===
+100 1 1 100 1 -1 -1
+=== INPUT 7 ===
+5 5 6 6 0 9 3
+=== INPUT 8 ===
+-1 1 -1 1 2 2 2
+=== INPUT 9 ===
+7 0 0 7 1 1 1
+=== INPUT 10 ===
+8 4 4 8 0 -8 4
+=== END ===

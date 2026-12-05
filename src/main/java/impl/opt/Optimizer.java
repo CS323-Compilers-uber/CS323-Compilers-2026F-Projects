@@ -32,6 +32,10 @@ public final class Optimizer {
             if (TailRecursion.run(f)) {
                 Simplify.run(f);
                 Cfg.simplify(f);
+                if (Rotate.run(f)) {
+                    Simplify.run(f);
+                    Cfg.simplify(f);
+                }
             }
         }
         Inliner.run(module);

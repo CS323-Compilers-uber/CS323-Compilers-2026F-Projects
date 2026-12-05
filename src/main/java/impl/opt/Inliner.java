@@ -32,6 +32,7 @@ public final class Inliner {
     private static final int SINGLE_CALLER = 400;
     private static final int CALLER_LIMIT = 4000;
     private static final int RECURSIVE_SMALL = 120;
+    private static final int RECURSIVE_LEVELS = 8;
 
     private Inliner() {}
 
@@ -68,9 +69,31 @@ public final class Inliner {
      * replaced once by a copy of the original body (whose own self-calls stay
      * calls). The recursion then advances two levels per call, which halves
      * the number of calls, each a full frame setup under clang -O0.
+     *
+     * A function left with one self-call (a tail-recursion loop around a
+     * single call, as fib after TailRecursion) grows linearly, so it is
+     * unrolled again while it stays small, up to RECURSIVE_LEVELS levels per
+     * call (GCC's max-inline-recursive-depth is 8 by default).
      */
     private static void unrollRecursion(Function f) {
-        if (f.name.equals("main0") || !isRecursive(f) || f.instructionCount() > RECURSIVE_SMALL) return;
+        unrollRecursionOnce(f);
+        for (int levels = 2; levels < RECURSIVE_LEVELS && selfCalls(f) == 1; levels *= 2) {
+            if (!unrollRecursionOnce(f)) break;
+        }
+    }
+
+    private static int selfCalls(Function f) {
+        int n = 0;
+        for (BasicBlock b : f.blocks) {
+            for (Instruction i : b.insts) {
+                if (i.op == Op.CALL && i.callee == f) n++;
+            }
+        }
+        return n;
+    }
+
+    private static boolean unrollRecursionOnce(Function f) {
+        if (f.name.equals("main0") || !isRecursive(f) || f.instructionCount() > RECURSIVE_SMALL) return false;
         // Snapshot of the body: a wrapper that calls f, with that call inlined.
         Function snapshot = new Function(f.name, f.retTy, false);
         List<Value> args = new ArrayList<>();
@@ -89,6 +112,7 @@ public final class Inliner {
             }
         }
         for (Instruction site : sites) inline(f, site, snapshot);
+        return true;
     }
 
     private static boolean isCalled(Module module, Function g) {

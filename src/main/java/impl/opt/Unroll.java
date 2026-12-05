@@ -86,7 +86,8 @@ public final class Unroll {
         List<Instruction> phis = b.phis();
         List<Instruction> body = new ArrayList<>();
         for (Instruction i : b.insts) {
-            if (i.op == Op.ALLOCA) return false;
+            // A call costs far more than the loop overhead that unrolling saves.
+            if (i.op == Op.ALLOCA || i.op == Op.CALL) return false;
             if (i.op != Op.PHI && i != term) body.add(i);
             // Values of B may leave B only through phis of exit, on the edge from B.
             for (Instruction u : i.users) {

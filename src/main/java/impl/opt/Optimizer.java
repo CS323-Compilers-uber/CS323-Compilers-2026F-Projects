@@ -79,6 +79,10 @@ public final class Optimizer {
                 Gvn.run(f);
                 Simplify.run(f);
             }
+            // Lockstep lanes for an outer loop around a dividing inner loop (Interleave).
+            if (Interleave.run(f)) {
+                Simplify.run(f);
+            }
             SkipAhead.run(f);
             OffsetGeps.run(f);
             SplitEdges.run(f);

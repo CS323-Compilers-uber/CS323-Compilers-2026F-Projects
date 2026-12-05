@@ -10,7 +10,8 @@ import impl.ir.Runtime;
  * 1. Per function: SSA construction and local clean-up.
  * 2. Tail recursion to loops; inlining (bottom-up, see Inliner).
  * 3. Per function: memory and redundancy optimizations, loop-invariant code
- *    motion, strength reduction, and a final CFG shaping for clang -O0.
+ *    motion, range-based folding, strength reduction, and a final CFG
+ *    shaping for clang -O0.
  */
 public final class Optimizer {
     private final Module module;
@@ -44,6 +45,7 @@ public final class Optimizer {
             }
             Gvn.run(f);
             Simplify.run(f);
+            SinkStores.run(f);
             if (IfConvert.run(f)) {
                 Simplify.run(f);
                 Cfg.simplify(f);
@@ -51,6 +53,7 @@ public final class Optimizer {
                 Simplify.run(f);
             }
             Licm.run(f);
+            RangeFold.run(f);
             StrengthReduce.run(f);
             Simplify.run(f);
             Gvn.run(f);
@@ -61,6 +64,7 @@ public final class Optimizer {
                 Gvn.run(f);
                 Simplify.run(f);
             }
+            OffsetGeps.run(f);
             SplitEdges.run(f);
             Remat.run(f);
             DemotePhis.run(f);

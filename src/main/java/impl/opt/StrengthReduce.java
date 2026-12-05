@@ -69,10 +69,23 @@ public final class StrengthReduce {
     }
 
     private static Value divide(Instruction at, Value x, long d, boolean remainder) {
+        return divide(at, x, d, remainder, false);
+    }
+
+    /**
+     * With nonNegative (x >= 0 is known, see RangeFold) the sign corrections
+     * are left out: q = x >>s k, x % 2^k = x & (2^k - 1), and the magic
+     * quotient needs no + 1.
+     */
+    static Value divide(Instruction at, Value x, long d, boolean remainder, boolean nonNegative) {
         if (d == 0 || d == Integer.MIN_VALUE || d == 1 || d == -1) return null;
         long abs = Math.abs(d);
         Value q;
-        if (Long.bitCount(abs) == 1) {
+        if (Long.bitCount(abs) == 1 && nonNegative) {
+            int k = Long.numberOfTrailingZeros(abs);
+            if (remainder) return bin(at, Op.AND, x, Const.i32(abs - 1));
+            q = bin(at, Op.ASHR, x, Const.i32(k));
+        } else if (Long.bitCount(abs) == 1) {
             int k = Long.numberOfTrailingZeros(abs);
             Value sign = bin(at, Op.ASHR, x, Const.i32(31));
             Value bias = bin(at, Op.LSHR, sign, Const.i32(32 - k));
@@ -90,8 +103,12 @@ public final class StrengthReduce {
             Value product = bin(at, Op.MUL, wide, Const.of(Ty.I64, magic));
             Value shifted = bin(at, Op.ASHR, product, Const.of(Ty.I64, s));
             Value low = emit(at, Instruction.cast(Op.TRUNC, shifted, Ty.I32));
-            Value sign = bin(at, Op.ASHR, x, Const.i32(31));
-            q = bin(at, Op.SUB, low, sign);
+            if (nonNegative) {
+                q = low;
+            } else {
+                Value sign = bin(at, Op.ASHR, x, Const.i32(31));
+                q = bin(at, Op.SUB, low, sign);
+            }
         }
         if (remainder) {
             Value back = bin(at, Op.MUL, q, Const.i32(abs));

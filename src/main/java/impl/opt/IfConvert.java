@@ -3,6 +3,7 @@ package impl.opt;
 import impl.ir.BasicBlock;
 import impl.ir.Const;
 import impl.ir.Function;
+import impl.ir.Global;
 import impl.ir.Instruction;
 import impl.ir.Instruction.Op;
 import impl.ir.Ty;
@@ -26,9 +27,28 @@ import java.util.Set;
  *   they are known to be valid; such an address is computed outside the arm.
  * A store "*p = v" becomes "*p = select(c, v, *p)": when the arm would not
  * have run, memory keeps its value. A phi in J becomes a select in A.
+ * An arm may also load an array element that A did not access (at most
+ * MAX_GUARDED such loads per conversion); the load is guarded like a load
+ * of a flattened condition block (see below), so it stays inside its object.
+ *
+ * Short-circuit chains (a && b, a || b) are flattened the same way:
+ *
+ *   A: br c0, B, S      B: ...; br c1, X, S      (either branch polarity)
+ *
+ * B (reached only from A) runs at the end of A, which then branches once:
+ * to X when A would have gone to B and B to X, otherwise to S. This pays
+ * off for data-dependent conditions, which mispredict; a chain that ends a
+ * loop iteration (X or S dominates A) is left alone. B may load
+ * from an array element that A did not access, as "a[j]" in "j >= 0 &&
+ * a[j] > x": such a load reads its address only if the address lies inside
+ * the array's object (global or alloca), else the object's first word. An
+ * address the original program loads is inside its object, so it reads the
+ * same value; on the other paths the value is not used.
  */
 public final class IfConvert {
     private static final int MAX_ARM = 16;
+    private static final int MAX_CHAIN = 8;
+    private static final int MAX_GUARDED = 4;
 
     private IfConvert() {}
 
@@ -38,7 +58,7 @@ public final class IfConvert {
         while (progress) {
             progress = false;
             for (BasicBlock a : new ArrayList<>(f.blocks)) {
-                if (f.blocks.contains(a) && convert(f, a)) {
+                if (f.blocks.contains(a) && (convert(f, a) || flatten(f, a))) {
                     progress = true;
                     changed = true;
                 }
@@ -78,16 +98,13 @@ public final class IfConvert {
         }
         if (join == a) return false;
 
-        Set<Value> accessed = new HashSet<>();
-        for (Instruction i : a.insts) {
-            if (i.op == Op.LOAD) accessed.add(i.op(0));
-            if (i.op == Op.STORE) accessed.add(i.op(1));
-        }
+        Set<Value> accessed = accessed(a);
         if (!safe(armTrue, accessed) || !safe(armFalse, accessed)) return false;
+        if (guarded(armTrue, accessed) + guarded(armFalse, accessed) > MAX_GUARDED) return false;
 
         Value c = term.op(0);
-        hoist(a, term, armTrue, c, true);
-        hoist(a, term, armFalse, c, false);
+        hoist(a, term, armTrue, c, true, accessed);
+        hoist(a, term, armFalse, c, false, accessed);
         for (Instruction phi : join.phis()) {
             Value whenTrue = phi.incoming(armTrue != null ? armTrue : a);
             Value whenFalse = phi.incoming(armFalse != null ? armFalse : a);
@@ -108,6 +125,161 @@ public final class IfConvert {
         return true;
     }
 
+    private static Set<Value> accessed(BasicBlock a) {
+        Set<Value> accessed = new HashSet<>();
+        for (Instruction i : a.insts) {
+            if (i.op == Op.LOAD) accessed.add(i.op(0));
+            if (i.op == Op.STORE) accessed.add(i.op(1));
+        }
+        return accessed;
+    }
+
+    /** Merges a condition block B into its only predecessor A (see the class comment). */
+    private static boolean flatten(Function f, BasicBlock a) {
+        Instruction term = a.terminator();
+        if (term == null || term.op != Op.CONDBR || term.targets.get(0) == term.targets.get(1)) return false;
+        Map<BasicBlock, List<BasicBlock>> preds = f.predecessors();
+        for (int side = 0; side < 2; side++) {
+            BasicBlock b = term.targets.get(side);
+            BasicBlock s = term.targets.get(1 - side);
+            if (b == a || preds.get(b).size() != 1 || !b.phis().isEmpty() || b.insts.size() - 1 > MAX_CHAIN) continue;
+            Instruction bt = b.terminator();
+            if (bt == null || bt.op != Op.CONDBR) continue;
+            int toS = bt.targets.indexOf(s);
+            if (toS < 0) continue;
+            BasicBlock x = bt.targets.get(1 - toS);
+            if (x == s || x == b) continue;
+            // A loop test (an edge back to a block dominating A) is predicted well,
+            // so merging it would only add work to every iteration.
+            DomTree dom = new DomTree(f);
+            if (dom.dominates(x, a) || dom.dominates(s, a)) continue;
+            Set<Value> accessed = accessed(a);
+            if (!speculatable(b, accessed)) continue;
+
+            Value c0 = term.op(0);
+            Value c1 = bt.op(0);
+            for (Instruction i : new ArrayList<>(b.insts)) {
+                if (i == bt) continue;
+                b.insts.remove(i);
+                a.insertBefore(term, i);
+                if (i.op == Op.LOAD && !accessed.contains(i.op(0)) && !Alias.isObject(i.op(0))) {
+                    i.setOperand(0, guard(i.op(0), a, i));
+                }
+            }
+            // A goes to B when c0 is (side == 0); B goes to X when c1 is (toS == 1).
+            boolean notC0 = side == 1;
+            boolean notC1 = toS == 0;
+            Instruction cond;
+            if (notC0 && notC1) {
+                cond = insert(a, term, Instruction.binary(Op.OR, c0, c1));
+            } else {
+                Value p0 = notC0 ? insert(a, term, Instruction.binary(Op.XOR, c0, Const.i1(true))) : c0;
+                Value p1 = notC1 ? insert(a, term, Instruction.binary(Op.XOR, c1, Const.i1(true))) : c1;
+                cond = insert(a, term, Instruction.binary(Op.AND, p0, p1));
+            }
+            for (Instruction phi : s.phis()) {
+                Value fromA = phi.incoming(a);
+                Value fromB = phi.incoming(b);
+                Value merged = Simplify.same(fromA, fromB) ? fromA : insert(a, term,
+                        side == 0 ? Instruction.select(c0, fromB, fromA) : Instruction.select(c0, fromA, fromB));
+                phi.removeIncoming(a);
+                phi.removeIncoming(b);
+                phi.addIncoming(merged, a);
+            }
+            x.replacePhiIncomingBlock(b, a);
+            term.erase();
+            bt.erase();
+            f.blocks.remove(b);
+            a.append(notC0 && notC1 ? Instruction.condbr(cond, s, x) : Instruction.condbr(cond, x, s));
+            return true;
+        }
+        return false;
+    }
+
+    /** B's instructions may run whenever A runs: no stores, calls or trapping division; loads guardable. */
+    private static boolean speculatable(BasicBlock b, Set<Value> accessed) {
+        for (Instruction i : b.insts) {
+            if (i.isTerminator()) continue;
+            switch (i.op) {
+                case LOAD -> {
+                    Value p = i.op(0);
+                    if (!accessed.contains(p) && !Alias.isObject(p) && arrayLevels(p) == null) return false;
+                }
+                case SDIV, SREM -> {
+                    if (!(i.op(1) instanceof Const d) || d.value == 0 || d.value == -1) return false;
+                }
+                default -> {
+                    if (!i.isPureValue() || i.op == Op.CALL) return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /**
+     * For an address p = gep ... over a global or alloca: the GEPs that index
+     * the object as nested arrays, from the root down ("[N1 x [N2 x T]]" with
+     * indices i1, i2). Any further level (a struct field, a word of a struct)
+     * must have a constant index in range. Null if p has another shape.
+     */
+    private static List<Instruction> arrayLevels(Value p) {
+        List<Instruction> path = Alias.path(p);
+        Value root = Alias.root(p);
+        if (path == null || !Alias.isObject(root)) return null;
+        String type = root instanceof Global g ? g.typeText : ((Instruction) root).typeText;
+        List<Instruction> levels = new ArrayList<>();
+        for (Instruction gep : path) {
+            Value index = gep.op(2);
+            if (type != null && gep.typeText.equals(type) && type.startsWith("[")) {
+                if (index.ty != Ty.I32) return null;
+                levels.add(gep);
+                type = element(type);
+                continue;
+            }
+            type = null;
+            if (!(index instanceof Const k) || k.value < 0) return null;
+            if (gep.typeText.startsWith("[") && k.value >= length(gep.typeText)) return null;
+        }
+        return levels;
+    }
+
+    /**
+     * select(flat <u N1*N2*..., p, root), where flat = (i1*N2 + i2)*N3 + ... is
+     * the element number of p in the object: p itself exactly when p lies
+     * inside the object. Inserted before the load 'before' in block a.
+     */
+    private static Value guard(Value p, BasicBlock a, Instruction before) {
+        List<Instruction> levels = arrayLevels(p);
+        Value flat = null;
+        long total = 1;
+        for (Instruction gep : levels) {
+            long n = length(gep.typeText);
+            Value index = gep.op(2);
+            if (levels.size() > 1) {
+                index = insert(a, before, Instruction.cast(Op.SEXT, index, Ty.I64));
+                if (flat != null) {
+                    Value scaled = insert(a, before, Instruction.binary(Op.MUL, flat, Const.of(Ty.I64, n)));
+                    index = insert(a, before, Instruction.binary(Op.ADD, scaled, index));
+                }
+            }
+            flat = index;
+            total *= n;
+        }
+        if (flat == null) return p;
+        Instruction inside = insert(a, before, Instruction.icmp("ult", flat, Const.of(flat.ty, total)));
+        return insert(a, before, Instruction.select(inside, p, Alias.root(p)));
+    }
+
+    /** N of the array type text "[N x T]". */
+    private static long length(String arrayType) {
+        return Long.parseLong(arrayType.substring(1, arrayType.indexOf(" x ")));
+    }
+
+    /** T of the array type text "[N x T]". */
+    private static String element(String arrayType) {
+        return arrayType.substring(arrayType.indexOf(" x ") + 3, arrayType.length() - 1);
+    }
+
     private static boolean safe(BasicBlock arm, Set<Value> accessed) {
         if (arm == null) return true;
         Set<Instruction> inArm = new HashSet<>(arm.insts);
@@ -115,7 +287,8 @@ public final class IfConvert {
             if (i.isTerminator()) continue;
             switch (i.op) {
                 case LOAD -> {
-                    if (!accessed.contains(i.op(0)) || inArm.contains(i.op(0))) return false;
+                    Value p = i.op(0);
+                    if (!accessed.contains(p) && !Alias.isObject(p) && arrayLevels(p) == null) return false;
                 }
                 case STORE -> {
                     if (!accessed.contains(i.op(1)) || inArm.contains(i.op(1)) || i.op(0).ty != Ty.I32) return false;
@@ -136,7 +309,18 @@ public final class IfConvert {
         return i;
     }
 
-    private static void hoist(BasicBlock a, Instruction term, BasicBlock arm, Value c, boolean onTrue) {
+    /** Loads of the arm that need a guard: A did not access their address, and it is not a whole object. */
+    private static int guarded(BasicBlock arm, Set<Value> accessed) {
+        int n = 0;
+        if (arm == null) return n;
+        for (Instruction i : arm.insts) {
+            if (i.op == Op.LOAD && !accessed.contains(i.op(0)) && !Alias.isObject(i.op(0))) n++;
+        }
+        return n;
+    }
+
+    private static void hoist(BasicBlock a, Instruction term, BasicBlock arm, Value c, boolean onTrue,
+                              Set<Value> accessed) {
         if (arm == null) return;
         for (Instruction i : new ArrayList<>(arm.insts)) {
             if (i.isTerminator()) continue;
@@ -150,6 +334,9 @@ public final class IfConvert {
                 i.setOperand(0, chosen);
             }
             a.insertBefore(term, i);
+            if (i.op == Op.LOAD && !accessed.contains(i.op(0)) && !Alias.isObject(i.op(0))) {
+                i.setOperand(0, guard(i.op(0), a, i));
+            }
         }
     }
 }

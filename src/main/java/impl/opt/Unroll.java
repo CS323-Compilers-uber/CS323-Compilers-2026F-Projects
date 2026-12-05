@@ -22,14 +22,16 @@ import java.util.Map;
  * induction variable and branch overhead is paid once.
  *
  * Shape: a block B that is its own latch, ending in
- *   i' = add i, c   (c > 0, i a phi of B)
+ *   i' = add i, s   (i a phi of B; s a constant or defined outside B)
  *   condbr (icmp slt/sle i', n), B, exit   (n defined outside B)
- * Result:
- *   guard:  if i + (k-1)c < n (in i64, so no wrap is possible) goto U else B
+ * or the mirror image, a decreasing i (s < 0) tested with sgt/sge.
+ * Result, with lim = n - (k-1)s computed in i64 (so no wrap is possible):
+ *   guard:  if i < lim (i + (k-1)s < n; and s > 0 if s is a variable) goto U else B
  *   U:      k copies of the body; same test on the last i' -> U, else rest
  *   rest:   the original test on the last i' -> B (remaining iterations) or exit
- * B stays as the loop for the remaining iterations. The i64 test admits
- * exactly the k iterations the original would run, without overflow.
+ * B stays as the loop for the remaining iterations. Since i moves
+ * monotonically, the i64 test admits exactly the k iterations the original
+ * would run, and none of them wraps.
  */
 public final class Unroll {
     private static final int FOUR = 40;
@@ -51,11 +53,22 @@ public final class Unroll {
         BasicBlock exit = term.targets.get(loopOnTrue ? 1 : 0);
         if (!(term.op(0) instanceof Instruction cmp) || cmp.op != Op.ICMP || cmp.block != b) return false;
         String pred = loopOnTrue ? cmp.pred : Fold.inverse(cmp.pred);
-        if (!pred.equals("slt") && !pred.equals("sle")) return false;
-        if (!(cmp.op(0) instanceof Instruction step) || step.op != Op.ADD || step.block != b) return false;
-        if (!(step.op(0) instanceof Instruction iv) || iv.op != Op.PHI || iv.block != b || iv.ty != Ty.I32) return false;
-        if (!(step.op(1) instanceof Const c) || c.value <= 0 || c.value > 1 << 16) return false;
-        Value bound = cmp.op(1);
+        // The stepped value may stand on either side of the comparison (i' < n or n > i').
+        int stepSide = isAddOf(cmp.op(0), b) ? 0 : 1;
+        if (stepSide == 1) pred = Fold.swapped(pred);
+        boolean up = pred.equals("slt") || pred.equals("sle");
+        if (!up && !pred.equals("sgt") && !pred.equals("sge")) return false;
+        if (!(cmp.op(stepSide) instanceof Instruction step) || !isAddOf(step, b)) return false;
+        Instruction iv = isPhiOf(step.op(0), b) ? (Instruction) step.op(0)
+                : isPhiOf(step.op(1), b) ? (Instruction) step.op(1) : null;
+        if (iv == null || iv.ty != Ty.I32) return false;
+        Value s = step.op(0) == iv ? step.op(1) : step.op(0);
+        if (s instanceof Const c) {
+            if (up ? c.value <= 0 || c.value > 1 << 16 : c.value >= 0 || c.value < -(1 << 16)) return false;
+        } else if (s.ty != Ty.I32 || s instanceof Instruction si && si.block == b) {
+            return false;
+        }
+        Value bound = cmp.op(1 - stepSide);
         if (bound instanceof Instruction bi && bi.block == b) return false;
         List<BasicBlock> preds = f.predecessors().get(b);
         if (preds.size() != 2 || preds.contains(exit)) return false;
@@ -91,10 +104,22 @@ public final class Unroll {
             if (targets.get(t) == b) targets.set(t, guard);
         }
         b.replacePhiIncomingBlock(pre, guard);
-        Instruction wideBound = Instruction.cast(Op.SEXT, bound, Ty.I64);
-        guard.append(wideBound);
-        long span = (k - 1) * c.value;
-        guard.append(Instruction.condbr(test(guard, iv.incoming(guard), span, pred, wideBound), loop, b));
+        Value span;
+        if (s instanceof Const c) {
+            span = Const.of(Ty.I64, (k - 1) * c.value);
+        } else {
+            Instruction wideStep = append(guard, Instruction.cast(Op.SEXT, s, Ty.I64));
+            span = append(guard, Instruction.binary(Op.MUL, wideStep, Const.of(Ty.I64, k - 1)));
+        }
+        Instruction wideBound = append(guard, Instruction.cast(Op.SEXT, bound, Ty.I64));
+        Instruction lim = append(guard, Instruction.binary(Op.SUB, wideBound, span));
+        Instruction enter = test(guard, iv.incoming(guard), pred, lim);
+        if (!(s instanceof Const)) {
+            // A variable step must move i toward n, or i would not be monotonic.
+            Instruction direction = append(guard, Instruction.icmp(up ? "sgt" : "slt", s, Const.i32(0)));
+            enter = append(guard, Instruction.binary(Op.AND, direction, enter));
+        }
+        guard.append(Instruction.condbr(enter, loop, b));
 
         // loop: phis, then k copies of the body.
         Map<Instruction, Instruction> heads = new HashMap<>();
@@ -117,7 +142,7 @@ public final class Unroll {
             copy = next;
         }
         for (Instruction p : phis) heads.get(p).addIncoming(lookup(copy, p.incoming(b)), loop);
-        loop.append(Instruction.condbr(test(loop, copy.get(step), span, pred, wideBound), loop, rest));
+        loop.append(Instruction.condbr(test(loop, copy.get(step), pred, lim), loop, rest));
 
         // rest: the original exit test after the last copy.
         Value last = copy.get(cmp);
@@ -130,15 +155,23 @@ public final class Unroll {
         return true;
     }
 
-    /** icmp pred (sext i + span), wideBound in i64, appended to block. */
-    private static Instruction test(BasicBlock block, Value i, long span, String pred, Value wideBound) {
-        Instruction wide = Instruction.cast(Op.SEXT, i, Ty.I64);
-        Instruction plus = Instruction.binary(Op.ADD, wide, Const.of(Ty.I64, span));
-        Instruction cmp = Instruction.icmp(pred, plus, wideBound);
-        block.append(wide);
-        block.append(plus);
-        block.append(cmp);
-        return cmp;
+    /** icmp pred (sext i), lim in i64, appended to block. */
+    private static Instruction test(BasicBlock block, Value i, String pred, Value lim) {
+        Instruction wide = append(block, Instruction.cast(Op.SEXT, i, Ty.I64));
+        return append(block, Instruction.icmp(pred, wide, lim));
+    }
+
+    private static Instruction append(BasicBlock block, Instruction i) {
+        block.append(i);
+        return i;
+    }
+
+    private static boolean isAddOf(Value v, BasicBlock b) {
+        return v instanceof Instruction i && i.op == Op.ADD && i.block == b;
+    }
+
+    private static boolean isPhiOf(Value v, BasicBlock b) {
+        return v instanceof Instruction i && i.op == Op.PHI && i.block == b;
     }
 
     private static Value lookup(Map<Value, Value> map, Value v) {

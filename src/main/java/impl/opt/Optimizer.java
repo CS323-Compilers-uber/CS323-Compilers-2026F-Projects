@@ -35,6 +35,7 @@ public final class Optimizer {
             }
         }
         Inliner.run(module);
+        NarrowArrays.run(module);
         for (Function f : module.functions) {
             ExpandMemOps.run(f);
             Simplify.run(f);
@@ -46,20 +47,29 @@ public final class Optimizer {
             Gvn.run(f);
             Simplify.run(f);
             SinkStores.run(f);
-            if (IfConvert.run(f)) {
+            // Again after the cleanup: converting an inner if leaves its block
+            // and join as a chain, which Cfg.simplify merges into an arm of the outer if.
+            for (int round = 0; round < 4 && IfConvert.run(f); round++) {
                 Simplify.run(f);
                 Cfg.simplify(f);
                 Gvn.run(f);
                 Simplify.run(f);
             }
             Licm.run(f);
-            RangeFold.run(f);
-            StrengthReduce.run(f);
+            RangeFold.run(f, false);
+            StrengthReduce.run(f, false);
             Simplify.run(f);
             Gvn.run(f);
             Simplify.run(f);
             Cfg.simplify(f);
             if (Unroll.run(f)) {
+                Simplify.run(f);
+                Gvn.run(f);
+                Simplify.run(f);
+            }
+            // Divisions by constants after unrolling: each unrolled step's
+            // remainder then bounds the next step's dividend (RangeFold).
+            if (RangeFold.run(f) | StrengthReduce.run(f)) {
                 Simplify.run(f);
                 Gvn.run(f);
                 Simplify.run(f);

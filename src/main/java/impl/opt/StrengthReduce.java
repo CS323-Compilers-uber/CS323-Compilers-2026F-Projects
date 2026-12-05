@@ -32,11 +32,16 @@ public final class StrengthReduce {
     private StrengthReduce() {}
 
     public static boolean run(Function f) {
+        return run(f, true);
+    }
+
+    /** Without divisions, sdiv/srem by constants are left for a later run (see RangeFold.run). */
+    public static boolean run(Function f, boolean divisions) {
         boolean changed = false;
         for (BasicBlock b : f.blocks) {
             for (Instruction i : new ArrayList<>(b.insts)) {
                 if (i.block == null) continue;
-                Value r = rewrite(i);
+                Value r = rewrite(i, divisions);
                 if (r != null) {
                     i.replaceAllUsesWith(r);
                     i.erase();
@@ -47,9 +52,9 @@ public final class StrengthReduce {
         return changed;
     }
 
-    private static Value rewrite(Instruction i) {
+    private static Value rewrite(Instruction i, boolean divisions) {
         if (i.ty != Ty.I32) return null;
-        if ((i.op == Op.SDIV || i.op == Op.SREM) && i.op(1) instanceof Const c) {
+        if (divisions && (i.op == Op.SDIV || i.op == Op.SREM) && i.op(1) instanceof Const c) {
             return divide(i, i.op(0), c.value, i.op == Op.SREM);
         }
         if (i.op == Op.MUL && i.op(1) instanceof Const c && c.value > 1 && Long.bitCount(c.value) == 1) {
@@ -114,6 +119,35 @@ public final class StrengthReduce {
             Value back = bin(at, Op.MUL, q, Const.i32(abs));
             return bin(at, Op.SUB, x, back);
         }
+        return d < 0 ? bin(at, Op.SUB, Const.i32(0), q) : q;
+    }
+
+    /**
+     * Division by a constant d (|d| not a power of two) of x = c * a + b,
+     * where the caller has shown that c * a + b does not wrap in i32. The
+     * magic product x * M is computed as a * (c * M) + b * M: modulo 2^64
+     * this equals x * M, which fits in i64, so the i64 arithmetic gives it
+     * exactly even if a partial product wraps. The path from a then has one
+     * multiply instead of the multiply by c, the add, and the multiply by M.
+     */
+    static Value divideLinear(Instruction at, Value x, Value a, long c, Value b, long d, boolean remainder,
+            boolean nonNegative) {
+        long abs = Math.abs(d);
+        if (d == Integer.MIN_VALUE || abs <= 1 || Long.bitCount(abs) == 1) return null;
+        int s = 32 + 63 - Long.numberOfLeadingZeros(abs);
+        long magic = (1L << s) / abs + 1;
+        Value wa = emit(at, Instruction.cast(Op.SEXT, a, Ty.I64));
+        Value product = bin(at, Op.MUL, wa, Const.of(Ty.I64, c * magic));
+        if (!(b instanceof Const k)) {
+            Value wb = emit(at, Instruction.cast(Op.SEXT, b, Ty.I64));
+            product = bin(at, Op.ADD, product, bin(at, Op.MUL, wb, Const.of(Ty.I64, magic)));
+        } else if (k.value != 0) {
+            product = bin(at, Op.ADD, product, Const.of(Ty.I64, k.value * magic));
+        }
+        Value shifted = bin(at, Op.ASHR, product, Const.of(Ty.I64, s));
+        Value q = emit(at, Instruction.cast(Op.TRUNC, shifted, Ty.I32));
+        if (!nonNegative) q = bin(at, Op.SUB, q, bin(at, Op.ASHR, x, Const.i32(31)));
+        if (remainder) return bin(at, Op.SUB, x, bin(at, Op.MUL, q, Const.i32(abs)));
         return d < 0 ? bin(at, Op.SUB, Const.i32(0), q) : q;
     }
 

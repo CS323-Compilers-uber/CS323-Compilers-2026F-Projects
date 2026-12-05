@@ -32,6 +32,13 @@ import java.util.Map;
  * B stays as the loop for the remaining iterations. Since i moves
  * monotonically, the i64 test admits exactly the k iterations the original
  * would run, and none of them wraps.
+ *
+ * Peeling: when a phi of B starts from an arbitrary value but is carried by
+ * a remainder by a constant (x = (x * c + y) % d), one copy of the body
+ * runs between guard and U (the guard then admits k + 1 iterations,
+ * lim = n - k*s). U's phis then only ever hold remainders, so range
+ * analysis bounds every step of U, not only the steps after the first
+ * (see RangeFold: conditional subtraction, folded magic multiplier).
  */
 public final class Unroll {
     private static final int FOUR = 40;
@@ -75,6 +82,7 @@ public final class Unroll {
         BasicBlock pre = preds.get(0) == b ? preds.get(1) : preds.get(0);
         if (pre == b || iv.incoming(b) != step) return false;
 
+        closeValues(f, b, exit);
         List<Instruction> phis = b.phis();
         List<Instruction> body = new ArrayList<>();
         for (Instruction i : b.insts) {
@@ -91,12 +99,19 @@ public final class Unroll {
         }
         int k = body.size() <= FOUR ? 4 : body.size() <= TWO ? 2 : 0;
         if (k == 0) return false;
+        boolean peel = false;
+        for (Instruction p : phis) {
+            peel |= p.incoming(b) instanceof Instruction r && r.block == b && r.op == Op.SREM
+                    && r.op(1) instanceof Const && !(p.incoming(pre) instanceof Const);
+        }
+        int span = peel ? k : k - 1;
 
         BasicBlock guard = f.newBlock(b.name + ".unroll.guard");
         BasicBlock loop = f.newBlock(b.name + ".unroll");
         BasicBlock rest = f.newBlock(b.name + ".unroll.rest");
+        BasicBlock first = peel ? f.newBlock(b.name + ".unroll.peel") : null;
         int at = f.blocks.indexOf(b);
-        f.blocks.addAll(at, List.of(guard, loop, rest));
+        f.blocks.addAll(at, peel ? List.of(guard, first, loop, rest) : List.of(guard, loop, rest));
 
         // pre -> guard -> (loop | B)
         List<BasicBlock> targets = pre.terminator().targets;
@@ -104,28 +119,43 @@ public final class Unroll {
             if (targets.get(t) == b) targets.set(t, guard);
         }
         b.replacePhiIncomingBlock(pre, guard);
-        Value span;
+        Value distance;
         if (s instanceof Const c) {
-            span = Const.of(Ty.I64, (k - 1) * c.value);
+            distance = Const.of(Ty.I64, span * c.value);
         } else {
             Instruction wideStep = append(guard, Instruction.cast(Op.SEXT, s, Ty.I64));
-            span = append(guard, Instruction.binary(Op.MUL, wideStep, Const.of(Ty.I64, k - 1)));
+            distance = append(guard, Instruction.binary(Op.MUL, wideStep, Const.of(Ty.I64, span)));
         }
         Instruction wideBound = append(guard, Instruction.cast(Op.SEXT, bound, Ty.I64));
-        Instruction lim = append(guard, Instruction.binary(Op.SUB, wideBound, span));
+        Instruction lim = append(guard, Instruction.binary(Op.SUB, wideBound, distance));
         Instruction enter = test(guard, iv.incoming(guard), pred, lim);
         if (!(s instanceof Const)) {
             // A variable step must move i toward n, or i would not be monotonic.
             Instruction direction = append(guard, Instruction.icmp(up ? "sgt" : "slt", s, Const.i32(0)));
             enter = append(guard, Instruction.binary(Op.AND, direction, enter));
         }
-        guard.append(Instruction.condbr(enter, loop, b));
+        guard.append(Instruction.condbr(enter, peel ? first : loop, b));
+
+        // first (when peeling): one copy of the body; the guard has admitted it.
+        BasicBlock into = guard;
+        Map<Value, Value> peeled = new HashMap<>();
+        if (peel) {
+            for (Instruction p : phis) peeled.put(p, p.incoming(guard));
+            for (Instruction i : body) {
+                Instruction clone = i.copy();
+                for (int o = 0; o < clone.numOps(); o++) clone.setOperand(o, lookup(peeled, i.op(o)));
+                first.append(clone);
+                peeled.put(i, clone);
+            }
+            first.append(Instruction.br(loop));
+            into = first;
+        }
 
         // loop: phis, then k copies of the body.
         Map<Instruction, Instruction> heads = new HashMap<>();
         for (Instruction p : phis) {
             Instruction q = Instruction.phi(p.ty);
-            q.addIncoming(p.incoming(guard), guard);
+            q.addIncoming(peel ? lookup(peeled, p.incoming(b)) : p.incoming(guard), into);
             loop.append(q);
             heads.put(p, q);
         }
@@ -153,6 +183,27 @@ public final class Unroll {
             if (v != null) e.addIncoming(lookup(copy, v), rest);
         }
         return true;
+    }
+
+    /**
+     * When exit's only predecessor is B, a value of B used beyond exit (by
+     * the outer loop's phi, say) is routed through a phi of exit, the form
+     * the unrolling below handles. Every block reached from B other than B
+     * is reached through exit, so the phi dominates those uses.
+     */
+    private static void closeValues(Function f, BasicBlock b, BasicBlock exit) {
+        if (f.predecessors().get(exit).size() != 1) return;
+        for (Instruction i : b.insts) {
+            List<Instruction> outside = new ArrayList<>();
+            for (Instruction u : i.users) {
+                if (u.block != b && !(u.block == exit && u.op == Op.PHI)) outside.add(u);
+            }
+            if (outside.isEmpty()) continue;
+            Instruction phi = Instruction.phi(i.ty);
+            exit.insert(0, phi);
+            phi.addIncoming(i, b);
+            for (Instruction u : outside) u.replaceOperand(i, phi);
+        }
     }
 
     /** icmp pred (sext i), lim in i64, appended to block. */

@@ -41,7 +41,8 @@ import java.util.Set;
  * loop iteration (X or S dominates A) is left alone. B may load
  * from an array element that A did not access, as "a[j]" in "j >= 0 &&
  * a[j] > x": such a load reads its address only if the address lies inside
- * the array's object (global or alloca), else the object's first word. An
+ * the array's object (global or alloca), else the object's first word (for
+ * a one-level array of power-of-two length N: a[j & (N-1)]). An
  * address the original program loads is inside its object, so it reads the
  * same value; on the other paths the value is not used.
  */
@@ -250,6 +251,15 @@ public final class IfConvert {
      */
     private static Value guard(Value p, BasicBlock a, Instruction before) {
         List<Instruction> levels = arrayLevels(p);
+        if (levels.size() == 1 && levels.get(0) == p && p instanceof Instruction gep && gep.numOps() == 3) {
+            long n = length(gep.typeText);
+            if (Long.bitCount(n) == 1) {
+                // A power-of-two length: a[i & (N-1)] is inside the object for every i
+                // and is a[i] when i is in range; one and instead of compare and select.
+                Value masked = insert(a, before, Instruction.binary(Op.AND, gep.op(2), Const.i32(n - 1)));
+                return insert(a, before, Instruction.gep(gep.typeText, gep.op(0), List.of(gep.op(1), masked)));
+            }
+        }
         Value flat = null;
         long total = 1;
         for (Instruction gep : levels) {

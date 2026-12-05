@@ -15,7 +15,9 @@ public final class Instruction extends Value {
         SHL("shl"), ASHR("ashr"), LSHR("lshr"), AND("and"), OR("or"), XOR("xor"),
         ICMP("icmp"), ZEXT("zext"), SEXT("sext"), TRUNC("trunc"), SELECT("select"), PHI("phi"),
         ALLOCA("alloca"), LOAD("load"), STORE("store"), GEP("getelementptr"), CALL("call"),
-        BR("br"), CONDBR("br"), RET("ret");
+        BR("br"), CONDBR("br"), RET("ret"),
+        /** Pure LLVM text with several lines (vector code); see kernel. */
+        KERNEL("kernel");
 
         public final String text;
 
@@ -48,6 +50,11 @@ public final class Instruction extends Value {
     /** Allocated type of an alloca, source element type of a GEP. */
     public String typeText;
     public Function callee;
+    /**
+     * Lines of a KERNEL: operand k is written {k}, the result %=, and local
+     * values %.name (printed with the result's name as prefix).
+     */
+    public String kernel;
     public BasicBlock block;
 
     private Instruction(Op op, Ty ty) {
@@ -234,12 +241,20 @@ public final class Instruction extends Value {
         return i;
     }
 
+    public static Instruction kernel(Ty ty, String text, List<Value> args) {
+        Instruction i = new Instruction(Op.KERNEL, ty);
+        i.kernel = text;
+        for (Value arg : args) i.addOperand(arg);
+        return i;
+    }
+
     /** A copy with the same operands; the caller remaps operands and targets as needed. */
     public Instruction copy() {
         Instruction c = new Instruction(op, ty);
         c.pred = pred;
         c.typeText = typeText;
         c.callee = callee;
+        c.kernel = kernel;
         for (Value v : ops) c.addOperand(v);
         c.targets.addAll(targets);
         return c;

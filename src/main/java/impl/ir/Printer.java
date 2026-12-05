@@ -104,6 +104,10 @@ public final class Printer {
     }
 
     private void instruction(Instruction i) {
+        if (i.op == Instruction.Op.KERNEL) {
+            kernel(i);
+            return;
+        }
         if (i.ty != Ty.VOID) out.append(ref(i)).append(" = ");
         List<Value> ops = i.operands();
         switch (i.op) {
@@ -141,5 +145,12 @@ public final class Printer {
             case RET -> out.append(ops.isEmpty() ? "ret void" : "ret " + typed(ops.get(0)));
             default -> out.append(i.op.text).append(' ').append(typed(ops.get(0))).append(", ").append(ref(ops.get(1)));
         }
+    }
+
+    private void kernel(Instruction i) {
+        String self = ref(i);
+        String text = i.kernel.replace("%=", self).replace("%.", self + ".");
+        for (int k = 0; k < i.numOps(); k++) text = text.replace("{" + k + "}", ref(i.op(k)));
+        out.append(text.replace("\n", "\n  "));
     }
 }

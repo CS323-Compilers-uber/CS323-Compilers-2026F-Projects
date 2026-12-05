@@ -65,6 +65,7 @@ public final class Optimizer {
                 Simplify.run(f);
             }
             OffsetGeps.run(f);
+            SkipAhead.run(f);
             SplitEdges.run(f);
             Remat.run(f);
             DemotePhis.run(f);

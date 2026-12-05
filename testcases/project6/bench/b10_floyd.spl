@@ -1,0 +1,47 @@
+int dist[500][500];
+
+int main0() {
+    int n = read();
+    int seed = read();
+    int i = 0;
+    while (i < n) {
+        int j = 0;
+        while (j < n) {
+            seed = (seed * 1103 + 12345) % 1000003;
+            if (i == j) {
+                dist[i][j] = 0;
+            } else {
+                dist[i][j] = seed % 1000 + 1;
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    int k = 0;
+    while (k < n) {
+        i = 0;
+        while (i < n) {
+            int j = 0;
+            while (j < n) {
+                if (dist[i][k] + dist[k][j] < dist[i][j]) {
+                    dist[i][j] = dist[i][k] + dist[k][j];
+                }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        k = k + 1;
+    }
+    int total = 0;
+    i = 0;
+    while (i < n) {
+        int j = 0;
+        while (j < n) {
+            total = (total + dist[i][j]) % 1000003;
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    write(total);
+    return 0;
+}

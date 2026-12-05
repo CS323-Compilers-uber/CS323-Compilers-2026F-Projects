@@ -1,0 +1,30 @@
+int col[32];
+int diag1[64];
+int diag2[64];
+
+int solve(int row, int n) {
+    if (row == n) {
+        return 1;
+    }
+    int count = 0;
+    int c = 0;
+    while (c < n) {
+        if (!col[c] && !diag1[row + c] && !diag2[row - c + n]) {
+            col[c] = 1;
+            diag1[row + c] = 1;
+            diag2[row - c + n] = 1;
+            count = count + solve(row + 1, n);
+            col[c] = 0;
+            diag1[row + c] = 0;
+            diag2[row - c + n] = 0;
+        }
+        c = c + 1;
+    }
+    return count;
+}
+
+int main0() {
+    int n = read();
+    write(solve(0, n));
+    return 0;
+}

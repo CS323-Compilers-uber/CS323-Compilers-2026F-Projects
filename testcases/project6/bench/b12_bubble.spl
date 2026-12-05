@@ -1,0 +1,33 @@
+int a[20000];
+
+int main0() {
+    int n = read();
+    int seed = read();
+    int i = 0;
+    while (i < n) {
+        seed = (seed * 1103 + 12345) % 1000003;
+        a[i] = seed;
+        i = i + 1;
+    }
+    i = 0;
+    while (i < n - 1) {
+        int j = 0;
+        while (j < n - 1 - i) {
+            if (a[j] > a[j + 1]) {
+                int t = a[j];
+                a[j] = a[j + 1];
+                a[j + 1] = t;
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    int check = 0;
+    i = 0;
+    while (i < n) {
+        check = (check * 31 + a[i]) % 1000003;
+        i = i + 1;
+    }
+    write(check);
+    return 0;
+}

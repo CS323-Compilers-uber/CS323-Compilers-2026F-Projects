@@ -1,0 +1,47 @@
+int a[500][500];
+int b[500][500];
+int c[500][500];
+
+int main0() {
+    int n = read();
+    int seed = read();
+    int i = 0;
+    while (i < n) {
+        int j = 0;
+        while (j < n) {
+            seed = (seed * 37 + 11) % 1009;
+            a[i][j] = seed;
+            seed = (seed * 37 + 11) % 1009;
+            b[i][j] = seed;
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while (i < n) {
+        int j = 0;
+        while (j < n) {
+            int s = 0;
+            int k = 0;
+            while (k < n) {
+                s = s + a[i][k] * b[k][j];
+                k = k + 1;
+            }
+            c[i][j] = s;
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    int total = 0;
+    i = 0;
+    while (i < n) {
+        int j = 0;
+        while (j < n) {
+            total = (total + c[i][j] % 1000007) % 1000007;
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    write(total);
+    return 0;
+}

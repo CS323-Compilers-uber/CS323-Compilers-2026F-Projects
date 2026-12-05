@@ -1,0 +1,48 @@
+CASES 10
+=== SOURCE ===
+int main0() {
+    int n;
+    int i;
+    int j;
+    int s;
+    int a[1000];
+    n = read();
+    i = 0;
+    while (i < 1000) {
+        a[i] = i % 13;
+        i = i + 1;
+    }
+    s = 0;
+    i = 0;
+    while (i < n) {
+        j = 0;
+        while (j < 1000) {
+            s = s + a[j] * (i % 7) - j % 3;
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    write(s);
+    return 0;
+}
+=== INPUT 1 ===
+0
+=== INPUT 2 ===
+1
+=== INPUT 3 ===
+2
+=== INPUT 4 ===
+10
+=== INPUT 5 ===
+100
+=== INPUT 6 ===
+500
+=== INPUT 7 ===
+1000
+=== INPUT 8 ===
+2000
+=== INPUT 9 ===
+2500
+=== INPUT 10 ===
+3000
+=== END ===

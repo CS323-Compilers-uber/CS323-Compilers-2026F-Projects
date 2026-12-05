@@ -1,0 +1,41 @@
+int s[5001];
+int t[5001];
+int prev[5001];
+int cur[5001];
+
+int main0() {
+    int n = read();
+    int seed = read();
+    int i = 1;
+    while (i <= n) {
+        seed = (seed * 75 + 74) % 65537;
+        s[i] = seed % 4;
+        seed = (seed * 75 + 74) % 65537;
+        t[i] = seed % 4;
+        i = i + 1;
+    }
+    i = 1;
+    while (i <= n) {
+        int j = 1;
+        while (j <= n) {
+            if (s[i] == t[j]) {
+                cur[j] = prev[j - 1] + 1;
+            } else {
+                if (prev[j] > cur[j - 1]) {
+                    cur[j] = prev[j];
+                } else {
+                    cur[j] = cur[j - 1];
+                }
+            }
+            j = j + 1;
+        }
+        j = 0;
+        while (j <= n) {
+            prev[j] = cur[j];
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    write(prev[n]);
+    return 0;
+}

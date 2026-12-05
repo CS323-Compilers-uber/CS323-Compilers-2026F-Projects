@@ -1,0 +1,57 @@
+CASES 10
+=== SOURCE ===
+int count;
+int touch(int v) {
+    count = count + 1;
+    write(v);
+    return v;
+}
+int main0() {
+    int x;
+    int y;
+    x = read();
+    y = read();
+    count = 0;
+    write(touch(x) && touch(y));
+    write(touch(x) || touch(y));
+    write(count);
+    write(0 && (x = 1));
+    write(x);
+    write(1 || (x = 2));
+    write(x);
+    write((x && y) || (!x && !y));
+    write(x > 0 && y > 0 || x < 0 && y < 0);
+    write(5 && 3);
+    write(0 || -7);
+    if (x && touch(y)) {
+        write(100);
+    } else {
+        write(200);
+    }
+    while (count < 6 && touch(count)) {
+        count = count + 1;
+    }
+    write(count);
+    return 0;
+}
+=== INPUT 1 ===
+0 0
+=== INPUT 2 ===
+0 5
+=== INPUT 3 ===
+5 0
+=== INPUT 4 ===
+3 4
+=== INPUT 5 ===
+-2 -3
+=== INPUT 6 ===
+-2 3
+=== INPUT 7 ===
+1 1
+=== INPUT 8 ===
+0 -1
+=== INPUT 9 ===
+7 0
+=== INPUT 10 ===
+-5 -5
+=== END ===

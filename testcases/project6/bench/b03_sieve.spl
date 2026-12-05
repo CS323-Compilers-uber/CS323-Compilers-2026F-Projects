@@ -1,0 +1,25 @@
+int composite[10000001];
+
+int main0() {
+    int n = read();
+    int count = 0;
+    int sum = 0;
+    int i = 2;
+    while (i <= n) {
+        if (!composite[i]) {
+            count = count + 1;
+            sum = (sum + i) % 1000003;
+            if (i <= n / i) {
+                int j = i * i;
+                while (j <= n) {
+                    composite[j] = 1;
+                    j = j + i;
+                }
+            }
+        }
+        i = i + 1;
+    }
+    write(count);
+    write(sum);
+    return 0;
+}

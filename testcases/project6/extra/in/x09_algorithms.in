@@ -1,0 +1,99 @@
+CASES 10
+=== SOURCE ===
+int sieve[200];
+int countPrimes(int n) {
+    int i;
+    int j;
+    int c;
+    i = 2;
+    while (i <= n) {
+        sieve[i] = 1;
+        i = i + 1;
+    }
+    i = 2;
+    while (i * i <= n) {
+        if (sieve[i]) {
+            j = i * i;
+            while (j <= n) {
+                sieve[j] = 0;
+                j = j + i;
+            }
+        }
+        i = i + 1;
+    }
+    c = 0;
+    i = 2;
+    while (i <= n) {
+        c = c + sieve[i];
+        i = i + 1;
+    }
+    return c;
+}
+int gcd(int a, int b) {
+    if (b == 0) {
+        return a;
+    }
+    return gcd(b, a % b);
+}
+int search(int a[8], int key) {
+    int lo;
+    int hi;
+    int mid;
+    lo = 0;
+    hi = 7;
+    while (lo <= hi) {
+        mid = (lo + hi) / 2;
+        if (a[mid] == key) {
+            return mid;
+        }
+        if (a[mid] < key) {
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return -1;
+}
+int main0() {
+    int n;
+    int a;
+    int b;
+    int key;
+    int arr[8];
+    int i;
+    n = read();
+    a = read();
+    b = read();
+    key = read();
+    write(countPrimes(n));
+    write(gcd(a, b));
+    write(a / gcd(a, b) * b);
+    i = 0;
+    while (i < 8) {
+        arr[i] = i * i - 3;
+        i = i + 1;
+    }
+    write(search(arr, key));
+    return 0;
+}
+=== INPUT 1 ===
+10 12 18 1
+=== INPUT 2 ===
+2 7 13 -3
+=== INPUT 3 ===
+100 100 75 46
+=== INPUT 4 ===
+199 1 1 33
+=== INPUT 5 ===
+50 270 192 6
+=== INPUT 6 ===
+3 17 51 13
+=== INPUT 7 ===
+30 1024 768 22
+=== INPUT 8 ===
+77 35 49 0
+=== INPUT 9 ===
+150 81 27 -2
+=== INPUT 10 ===
+199 360 84 49
+=== END ===

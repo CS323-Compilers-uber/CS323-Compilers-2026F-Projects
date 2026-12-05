@@ -1,0 +1,103 @@
+CASES 10
+=== SOURCE ===
+int data[10];
+int sortArr(int a[10], int n) {
+    int i;
+    int j;
+    int t;
+    i = 0;
+    while (i < n) {
+        j = 0;
+        while (j < n - 1 - i) {
+            if (a[j] > a[j + 1]) {
+                t = a[j];
+                a[j] = a[j + 1];
+                a[j + 1] = t;
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+int sumArr(int a[10]) {
+    int s;
+    int i;
+    s = 0;
+    i = 0;
+    while (i < 10) {
+        s = s + a[i];
+        i = i + 1;
+    }
+    return s;
+}
+int main0() {
+    int i;
+    int j;
+    int k;
+    int m[3][3];
+    int sq[3][3];
+    int local[10];
+    i = 0;
+    while (i < 10) {
+        data[i] = read();
+        local[i] = data[i] * 2;
+        i = i + 1;
+    }
+    sortArr(data, 10);
+    i = 0;
+    while (i < 10) {
+        write(data[i]);
+        i = i + 1;
+    }
+    write(sumArr(data));
+    write(sumArr(local));
+    i = 0;
+    while (i < 3) {
+        j = 0;
+        while (j < 3) {
+            m[i][j] = data[i * 3 + j] % 7;
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while (i < 3) {
+        j = 0;
+        while (j < 3) {
+            sq[i][j] = 0;
+            k = 0;
+            while (k < 3) {
+                sq[i][j] = sq[i][j] + m[i][k] * m[k][j];
+                k = k + 1;
+            }
+            write(sq[i][j]);
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    local[data[0] % 10 * 0 + 9] = 77;
+    write(local[9]);
+    return 0;
+}
+=== INPUT 1 ===
+5 3 8 1 9 2 7 4 6 0
+=== INPUT 2 ===
+10 9 8 7 6 5 4 3 2 1
+=== INPUT 3 ===
+1 1 1 1 1 1 1 1 1 1
+=== INPUT 4 ===
+-5 4 -3 2 -1 0 1 -2 3 -4
+=== INPUT 5 ===
+100 -100 50 -50 25 -25 12 -12 6 -6
+=== INPUT 6 ===
+0 0 0 0 0 0 0 0 0 1
+=== INPUT 7 ===
+42 17 99 3 64 8 27 81 5 33
+=== INPUT 8 ===
+1 2 3 4 5 6 7 8 9 10
+=== INPUT 9 ===
+-1 -2 -3 -4 -5 -6 -7 -8 -9 -10
+=== INPUT 10 ===
+13 26 39 52 65 78 91 104 117 130
+=== END ===

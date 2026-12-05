@@ -1,0 +1,44 @@
+int text[8000000];
+
+int main0() {
+    int n = read();
+    int m = read();
+    int seed = read();
+    int i = 0;
+    while (i < n) {
+        seed = (seed * 1103 + 12345) % 1000003;
+        text[i] = seed % 3;
+        i = i + 1;
+    }
+    int base = 131;
+    int mod = 1000003;
+    int power = 1;
+    i = 0;
+    while (i < m) {
+        power = power * base % mod;
+        i = i + 1;
+    }
+    int target = 0;
+    i = 0;
+    while (i < m) {
+        target = (target * base + text[i]) % mod;
+        i = i + 1;
+    }
+    int h = 0;
+    int count = 0;
+    i = 0;
+    while (i < n) {
+        h = (h * base + text[i]) % mod;
+        if (i >= m) {
+            h = (h - text[i - m] * power % mod + mod) % mod;
+        }
+        if (i >= m - 1) {
+            if (h == target) {
+                count = count + 1;
+            }
+        }
+        i = i + 1;
+    }
+    write(count);
+    return 0;
+}

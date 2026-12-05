@@ -1,0 +1,25 @@
+int isPrime(int x) {
+    if (x < 2) {
+        return 0;
+    }
+    int d = 2;
+    while (d * d <= x) {
+        if (x % d == 0) {
+            return 0;
+        }
+        d = d + 1;
+    }
+    return 1;
+}
+
+int main0() {
+    int n = read();
+    int count = 0;
+    int i = 0;
+    while (i <= n) {
+        count = count + isPrime(i);
+        i = i + 1;
+    }
+    write(count);
+    return 0;
+}

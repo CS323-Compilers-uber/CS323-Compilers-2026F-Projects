@@ -1,0 +1,48 @@
+struct Vec {
+    int x;
+    int y;
+    int z;
+};
+
+struct Vec add(struct Vec a, struct Vec b) {
+    struct Vec r;
+    r.x = a.x + b.x;
+    r.y = a.y + b.y;
+    r.z = a.z + b.z;
+    return r;
+}
+
+struct Vec scale(struct Vec a, int k) {
+    struct Vec r;
+    r.x = a.x * k % 10007;
+    r.y = a.y * k % 10007;
+    r.z = a.z * k % 10007;
+    return r;
+}
+
+int dot(struct Vec a, struct Vec b) {
+    return (a.x * b.x + a.y * b.y + a.z * b.z) % 10007;
+}
+
+int main0() {
+    int n = read();
+    struct Vec acc;
+    struct Vec step;
+    acc.x = 0;
+    acc.y = 0;
+    acc.z = 0;
+    step.x = 1;
+    step.y = 2;
+    step.z = 3;
+    int total = 0;
+    int i = 0;
+    while (i < n) {
+        acc = add(scale(acc, 3), step);
+        total = (total + dot(acc, step)) % 10007;
+        step.x = (step.x + 1) % 101;
+        i = i + 1;
+    }
+    write(total);
+    write(acc.x + acc.y + acc.z);
+    return 0;
+}

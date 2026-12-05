@@ -1,0 +1,27 @@
+int sum;
+int count;
+int data[1000];
+
+int main0() {
+    int n = read();
+    int i = 0;
+    while (i < 1000) {
+        data[i] = i * 7 % 13;
+        i = i + 1;
+    }
+    int r = 0;
+    while (r < n) {
+        i = 0;
+        while (i < 1000) {
+            sum = (sum + data[i]) % 1000007;
+            if (data[i] > 6) {
+                count = count + 1;
+            }
+            i = i + 1;
+        }
+        r = r + 1;
+    }
+    write(sum);
+    write(count);
+    return 0;
+}

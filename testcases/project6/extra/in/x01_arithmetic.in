@@ -1,0 +1,52 @@
+CASES 10
+=== SOURCE ===
+int main0() {
+    int a;
+    int b;
+    a = read();
+    b = read();
+    write(a + b);
+    write(a - b);
+    write(a * b);
+    write(a / b);
+    write(a % b);
+    write(-a + +b);
+    write(!a);
+    write(!b == 0);
+    write(a < b);
+    write(a <= b);
+    write(a > b);
+    write(a >= b);
+    write(a == b);
+    write(a != b);
+    write(a * 2 + b * 3 - (a - b) / 2 % 3);
+    write(2 ^ 3 ^ 2);
+    write(-2 ^ 2);
+    write(2 ^ -1);
+    write((a % 5) ^ 3);
+    write(2 ^ b ^ 0);
+    write(2147483647 + a - a + 1);
+    write(-(a - b) * -(b - a));
+    return 0;
+}
+=== INPUT 1 ===
+7 3
+=== INPUT 2 ===
+-7 3
+=== INPUT 3 ===
+7 -3
+=== INPUT 4 ===
+-7 -3
+=== INPUT 5 ===
+0 5
+=== INPUT 6 ===
+100 7
+=== INPUT 7 ===
+-1 1
+=== INPUT 8 ===
+13 13
+=== INPUT 9 ===
+2147483647 2
+=== INPUT 10 ===
+-2147483647 -1
+=== END ===

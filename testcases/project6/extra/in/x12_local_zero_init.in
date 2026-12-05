@@ -1,0 +1,18 @@
+CASES 2
+=== SOURCE ===
+int main0() {
+    int i;
+    i = 0;
+    while (i < 3) {
+        int k;
+        int arr[2];
+        write(k + arr[1]);
+        k = 5;
+        arr[1] = 7;
+        i = i + 1;
+    }
+    return 0;
+}
+=== INPUT 1 ===
+=== INPUT 2 ===
+=== END ===

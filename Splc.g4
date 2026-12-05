@@ -19,20 +19,22 @@ whileStatement: WHILE LPAREN expression RPAREN block;
 returnStatement: RETURN expression SEMI;
 expressionStatement: expression SEMI;
 argumentList: expression (COMMA expression)*;
+// Only labels (#...) and operator names (op=) are added; the alternatives,
+// their order (precedence) and the assoc options are unchanged.
 expression
- : Number
- | Identifier LPAREN argumentList? RPAREN
- | Identifier
- | LPAREN expression RPAREN
- | expression LBRACK expression RBRACK
- | expression DOT Identifier
- | <assoc=right> expression POW expression
- | (PLUS | MINUS | NOT) expression
- | expression (MUL | DIV | MOD) expression
- | expression (PLUS | MINUS) expression
- | expression (LT | LE | GT | GE) expression
- | expression (EQ | NEQ) expression
- | expression AND expression
- | expression OR expression
- | <assoc=right> expression ASSIGN expression
+ : Number                                          # NumberExpr
+ | Identifier LPAREN argumentList? RPAREN          # CallExpr
+ | Identifier                                      # NameExpr
+ | LPAREN expression RPAREN                        # ParenExpr
+ | expression LBRACK expression RBRACK             # IndexExpr
+ | expression DOT Identifier                       # MemberExpr
+ | <assoc=right> expression POW expression         # PowExpr
+ | op=(PLUS | MINUS | NOT) expression              # UnaryExpr
+ | expression op=(MUL | DIV | MOD) expression      # MulDivModExpr
+ | expression op=(PLUS | MINUS) expression         # AddSubExpr
+ | expression op=(LT | LE | GT | GE) expression    # RelationalExpr
+ | expression op=(EQ | NEQ) expression             # EqualityExpr
+ | expression AND expression                       # AndExpr
+ | expression OR expression                        # OrExpr
+ | <assoc=right> expression ASSIGN expression      # AssignExpr
  ;

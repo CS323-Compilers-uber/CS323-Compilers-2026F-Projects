@@ -1,0 +1,92 @@
+CASES 10
+=== SOURCE ===
+struct Point {
+    int x;
+    int y;
+};
+struct Box {
+    struct Point corner[2];
+    int tag;
+    int hist[3];
+};
+struct Box gbox;
+struct Point shift(struct Point p, int d) {
+    p.x = p.x + d;
+    p.y = p.y - d;
+    return p;
+}
+int area(struct Box b) {
+    int w;
+    int h;
+    w = b.corner[1].x - b.corner[0].x;
+    h = b.corner[1].y - b.corner[0].y;
+    b.tag = 999;
+    return w * h;
+}
+int fill(int h[3], int v) {
+    h[0] = v;
+    h[1] = v + 1;
+    h[2] = v + 2;
+    return h[0] + h[1] + h[2];
+}
+struct Point origin() {
+    struct Point o;
+    o.x = 0;
+    o.y = 0;
+    return o;
+}
+int main0() {
+    struct Point a;
+    struct Point b;
+    struct Box box;
+    int d;
+    a.x = read();
+    a.y = read();
+    d = read();
+    b = a;
+    b.x = b.x + 1;
+    write(a.x);
+    write(b.x);
+    b = shift(a, d);
+    write(a.x);
+    write(a.y);
+    write(b.x);
+    write(b.y);
+    box.corner[0] = origin();
+    box.corner[1] = shift(shift(a, d), d);
+    box.tag = 5;
+    write(area(box));
+    write(box.tag);
+    write(fill(box.hist, d));
+    write(box.hist[2]);
+    gbox = box;
+    gbox.corner[0].x = 42;
+    write(box.corner[0].x);
+    write(gbox.corner[0].x);
+    write(gbox.corner[1].y);
+    write(shift(a, 1).x + origin().y);
+    struct Point c = shift(b, 0);
+    write(c.x == b.x && c.y == b.y);
+    return 0;
+}
+=== INPUT 1 ===
+1 2 3
+=== INPUT 2 ===
+0 0 0
+=== INPUT 3 ===
+-5 5 2
+=== INPUT 4 ===
+10 20 -4
+=== INPUT 5 ===
+7 7 7
+=== INPUT 6 ===
+100 -100 1
+=== INPUT 7 ===
+3 -8 10
+=== INPUT 8 ===
+-1 -1 -1
+=== INPUT 9 ===
+50 60 70
+=== INPUT 10 ===
+2 4 8
+=== END ===

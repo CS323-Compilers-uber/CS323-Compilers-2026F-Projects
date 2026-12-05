@@ -223,7 +223,7 @@ public final class IfConvert {
      * indices i1, i2). Any further level (a struct field, a word of a struct)
      * must have a constant index in range. Null if p has another shape.
      */
-    private static List<Instruction> arrayLevels(Value p) {
+    static List<Instruction> arrayLevels(Value p) {
         List<Instruction> path = Alias.path(p);
         Value root = Alias.root(p);
         if (path == null || !Alias.isObject(root)) return null;
@@ -281,12 +281,12 @@ public final class IfConvert {
     }
 
     /** N of the array type text "[N x T]". */
-    private static long length(String arrayType) {
+    static long length(String arrayType) {
         return Long.parseLong(arrayType.substring(1, arrayType.indexOf(" x ")));
     }
 
     /** T of the array type text "[N x T]". */
-    private static String element(String arrayType) {
+    static String element(String arrayType) {
         return arrayType.substring(arrayType.indexOf(" x ") + 3, arrayType.length() - 1);
     }
 

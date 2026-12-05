@@ -35,6 +35,7 @@ public final class Optimizer {
             }
         }
         Inliner.run(module);
+        PropagateArgs.run(module);
         NarrowArrays.run(module);
         for (Function f : module.functions) {
             ExpandMemOps.run(f);
@@ -74,8 +75,8 @@ public final class Optimizer {
                 Gvn.run(f);
                 Simplify.run(f);
             }
-            OffsetGeps.run(f);
             SkipAhead.run(f);
+            OffsetGeps.run(f);
             SplitEdges.run(f);
             Remat.run(f);
             DemotePhis.run(f);

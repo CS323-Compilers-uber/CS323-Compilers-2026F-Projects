@@ -26,7 +26,10 @@ import java.util.Set;
  * cannot trap), address computations, __spl_pow, and loads that run on every
  * iteration from memory the loop never writes (no possibly-aliasing store, no
  * call to an SPL function). Not moved: compares and other one-instruction
- * operations, which under clang -O0 would only turn into a spill and a reload.
+ * operations, which under clang -O0 would only turn into a spill and a reload,
+ * and addresses with constant indices only (a field of a local struct), which
+ * clang -O0 folds into the load or store in their own block at no cost; moved
+ * out, each would be a pointer spilled and reloaded at every access.
  * Inner loops are processed first, so a value can move out several levels.
  */
 public final class Licm {
@@ -129,11 +132,19 @@ public final class Licm {
 
     private static boolean worthMoving(Instruction i) {
         return switch (i.op) {
-            case ADD, SUB, MUL, SHL, ASHR, LSHR, AND, OR, XOR, GEP, SEXT, LOAD -> true;
+            case ADD, SUB, MUL, SHL, ASHR, LSHR, AND, OR, XOR, SEXT, LOAD -> true;
+            case GEP -> !constantIndices(i);
             case SDIV, SREM -> i.op(1) instanceof Const c && c.value != 0 && c.value != -1;
             case CALL -> i.callee.pure;
             default -> false;
         };
+    }
+
+    private static boolean constantIndices(Instruction gep) {
+        for (int k = 1; k < gep.numOps(); k++) {
+            if (!(gep.op(k) instanceof Const)) return false;
+        }
+        return true;
     }
 
     private static boolean invariantOperands(Instruction i, Set<BasicBlock> body) {

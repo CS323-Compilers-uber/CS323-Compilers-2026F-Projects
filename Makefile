@@ -14,10 +14,19 @@ JAR_JVM_OPTS ?= -J-Xms16m -J-Xmx64m -J-XX:+UseSerialGC -J-XX:ActiveProcessorCoun
 SOURCE ?= examples/sample.spl
 STDIN ?= examples/sample.stdin
 PYTHON ?= python3
+# Homebrew installs LLVM 19's unversioned commands in its own bin directory.
+ifeq ($(shell uname -s),Darwin)
+LLVM19_PREFIX := $(shell command -v brew >/dev/null && brew --prefix llvm@19)
+ifneq ($(wildcard $(LLVM19_PREFIX)/bin/opt),)
+export P6_OPT ?= $(LLVM19_PREFIX)/bin/opt
+export P6_CLANG ?= $(LLVM19_PREFIX)/bin/clang
+endif
+endif
 .PHONY: help generate build clean test test-public check-data handin ir run
 .DEFAULT_GOAL := help
 help:
 	@echo 'CS323 Project 6 commands:'
+	@echo '  make generate Generate Java parser sources and prepare the LSP classpath'
 	@echo '  make build    Build target/project.jar'
 	@echo '  make test     Check the one public sample and report local native CPU time'
 	@echo '  make ir       Emit LLVM IR (SOURCE=...)'
@@ -28,13 +37,15 @@ help:
 # Always regenerate: student is allowed to change labels / parser contexts.
 generate:
 	@test -f "$(ANTLR_JAR)" || { echo 'ERROR: ANTLR_JAR not found: $(ANTLR_JAR)' >&2; exit 2; }
-	rm -rf target/generated target/classes
-	mkdir -p target/generated target/classes
-	$(JAVA) $(ANTLR_JVM_OPTS) -jar "$(ANTLR_JAR)" -Dlanguage=Java -package generated -o target/generated SplLexer.g4
-	$(JAVA) $(ANTLR_JVM_OPTS) -jar "$(ANTLR_JAR)" -Dlanguage=Java -visitor -no-listener -package generated -lib target/generated -o target/generated Splc.g4
+	mkdir -p $(GENERATED_PKG) $(dir $(ANTLR_LIB))
+	@cmp -s "$(ANTLR_JAR)" $(ANTLR_LIB) || cp "$(ANTLR_JAR)" $(ANTLR_LIB)
+	$(JAVA) $(ANTLR_JVM_OPTS) -jar $(ANTLR_LIB) -Dlanguage=Java -package generated -o $(GENERATED_PKG) SplLexer.g4
+	$(JAVA) $(ANTLR_JVM_OPTS) -jar $(ANTLR_LIB) -Dlanguage=Java -visitor -no-listener -package generated -lib $(GENERATED_PKG) -o $(GENERATED_PKG) Splc.g4
 
 build: generate
-	$(JAVAC) $(JAVAC_JVM_OPTS) --release 17 -encoding UTF-8 -cp "$(ANTLR_JAR)" -d target/classes $$(find src/main/java target/generated -name '*.java' -type f)
+	rm -rf target/classes
+	mkdir -p target/classes
+	$(JAVAC) $(JAVAC_JVM_OPTS) --release 17 -encoding UTF-8 -cp $(ANTLR_LIB) -d target/classes $$(find src/main/java $(GENERATED_SRC) -name '*.java' -type f)
 	$(JAR) $(JAR_JVM_OPTS) --create --file target/project.jar --main-class Main -C target/classes . -C . runtime/runtime.c
 	@echo '[BUILD] target/project.jar'
 

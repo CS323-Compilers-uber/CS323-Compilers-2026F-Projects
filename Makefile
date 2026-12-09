@@ -1,5 +1,8 @@
 # CS323 Project 6 — local and OJ builds. Requires ANTLR4 complete jar and JDK 17+.
 ANTLR_JAR ?= /usr/local/share/antlr/antlr.jar
+ANTLR_LIB ?= target/deps/antlr.jar
+GENERATED_SRC ?= target/generated-sources/antlr4
+GENERATED_PKG ?= $(GENERATED_SRC)/generated
 JAVA ?= java
 JAVAC ?= javac
 JAR ?= jar

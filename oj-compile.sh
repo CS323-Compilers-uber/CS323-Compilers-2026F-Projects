@@ -9,17 +9,15 @@ case "$#" in
     0)
         # Local development: compile the sources currently in this directory.
         submission=""
-        antlr_jar="${ANTLR_JAR:-/usr/local/share/antlr/antlr.jar}"
         ;;
     1)
         # Convenience for local testing of a handin ZIP.
         submission="$1"
-        antlr_jar="${ANTLR_JAR:-/usr/local/share/antlr/antlr.jar}"
         ;;
     2)
         # Fixed, deployed Hydro cs323project language interface.
         submission="$1"
-        antlr_jar="$2"
+        export ANTLR_JAR="$2"
         ;;
     *)
         echo 'Usage: ./oj-compile.sh [submission.zip [antlr.jar]]' >&2
@@ -35,11 +33,7 @@ if [[ -n "$submission" ]]; then
     python3 scripts/install_submission.py "$submission" "$PWD"
 fi
 
-if [[ ! -f "$antlr_jar" ]]; then
-    echo "[P6] ERROR: ANTLR complete JAR not found: $antlr_jar" >&2
-    exit 2
-fi
-make build ANTLR_JAR="$antlr_jar"
+make build
 if [[ ! -f target/project.jar ]]; then
     echo '[P6] ERROR: make build did not produce target/project.jar' >&2
     exit 2

@@ -1,0 +1,9 @@
+bin/
+/.vscode/*
+!/.vscode/settings.json
+**/generated/
+*.html
+/target/
+/project.jar
+/submission.zip
+__pycache__/

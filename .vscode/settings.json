@@ -1,0 +1,10 @@
+{
+    "java.project.sourcePaths": [
+        "src/main/java",
+        "target/generated-sources/antlr4"
+    ],
+    "java.project.referencedLibraries": [
+        "target/deps/antlr.jar"
+    ],
+    "java.project.outputPath": "target/jdt-classes"
+}

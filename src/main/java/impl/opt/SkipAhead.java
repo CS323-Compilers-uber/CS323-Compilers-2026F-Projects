@@ -15,7 +15,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -57,17 +56,6 @@ import java.util.Set;
  * it reads the start of the object instead and the step enters the original
  * loop at d. The loop writes no memory, so the lanes see what the original
  * iterations would read.
- *
- * Un-peeling: the front end turns while (c) S into if (c) do S while (c), so
- * a scan has a second random branch, the guard, in front of the loop. When
- * the block before the header ends in "br c0, header, E", the loop's only
- * exit goes to E when the loop's test c fails, and c0 and the values E gets
- * from the guard equal c and the values E gets from the loop with d + s
- * replaced by the header's start value d0 (every instruction of the loop but
- * d and d + s being part of these), then the guard is the loop's iteration
- * at d0 - s. The guard then jumps to the header with d = d0 - s, and the loop
- * alone tests. A load in c0 must be in the guard's block with no store or
- * call after it, so it reads what the loop's first load reads.
  */
 public final class SkipAhead {
     private static final int LANES = 4;
@@ -100,8 +88,6 @@ public final class SkipAhead {
             done.add(loop.header);
             if (loop.transform()) changed = true;
         }
-        // an un-peeled guard's test is dead
-        if (changed) Dce.run(f);
         return changed;
     }
 
@@ -239,10 +225,6 @@ public final class SkipAhead {
         return total >= LANES ? levels : null;
     }
 
-    private static boolean same(Value a, Value b) {
-        return a == b || a instanceof Const x && b instanceof Const y && x.ty == y.ty && x.value == y.value;
-    }
-
     // ------------------------------------------------------------ rewriting
 
     private boolean transform() {
@@ -250,7 +232,6 @@ public final class SkipAhead {
         for (BasicBlock p : function.predecessors().get(header)) {
             if (!body.contains(p)) pre = p;
         }
-        unpeel(pre);
         Kernel k = new Kernel();
         String exit = null;
         for (BasicBlock b : function.blocks) {
@@ -329,102 +310,6 @@ public final class SkipAhead {
         iv.setOperand(slot, entry);
         iv.targets.set(slot, found);
         return true;
-    }
-
-    /** Un-peels the guard of a rotated loop (see the class comment); true if it did. */
-    private boolean unpeel(BasicBlock pre) {
-        Instruction guard = pre.terminator();
-        if (guard.op != Op.CONDBR || guard.targets.get(0) == guard.targets.get(1)) return false;
-        int in = guard.targets.indexOf(header);
-        if (in < 0) return false;
-        BasicBlock out = guard.targets.get(1 - in);
-        if (body.contains(out)) return false;
-        Instruction test = null;
-        for (BasicBlock b : body) {
-            Instruction t = b.terminator();
-            for (BasicBlock s : t.targets) {
-                if (body.contains(s)) continue;
-                if (test != null && test != t) return false;
-                test = t;
-            }
-        }
-        if (test == null || test.op != Op.CONDBR) return false;
-        int stay = body.contains(test.targets.get(0)) ? 0 : 1;
-        if (stay != in || !body.contains(test.targets.get(stay)) || test.targets.get(1 - stay) != out) return false;
-        Value start = iv.incoming(pre);
-        Instruction next = (Instruction) iv.incoming(latch);
-        Matcher m = new Matcher(pre, start, next);
-        if (!m.eq(guard.op(0), test.op(0))) return false;
-        for (Instruction phi : out.phis()) {
-            Value fromGuard = phi.incoming(pre);
-            Value fromLoop = phi.incoming(test.block);
-            if (fromGuard == null || fromLoop == null || !m.eq(fromGuard, fromLoop)) return false;
-        }
-        for (BasicBlock b : body) {
-            for (Instruction i : b.insts) {
-                if (i != iv && i != next && !i.isTerminator() && !m.pairs.containsKey(i)) return false;
-            }
-        }
-        // d0 - s, folded into d0 = x + c
-        Value before;
-        if (start instanceof Const c) {
-            before = Const.i32(c.value - step);
-        } else if (start instanceof Instruction a && a.op == Op.ADD && a.op(1) instanceof Const c) {
-            long folded = Const.normalize(Ty.I32, c.value - step);
-            before = folded == 0 ? a.op(0) : Instruction.binary(Op.ADD, a.op(0), Const.i32(folded));
-        } else {
-            before = Instruction.binary(Op.ADD, start, Const.i32(-step));
-        }
-        if (before instanceof Instruction i && i.block == null) pre.insertBefore(guard, i);
-        guard.erase();
-        pre.append(Instruction.br(header));
-        for (Instruction phi : out.phis()) phi.removeIncoming(pre);
-        iv.setOperand(iv.targets.indexOf(pre), before);
-        return true;
-    }
-
-    /** Pairs guard values g with loop values l that are equal when the loop's d + s is the guard's d0. */
-    private final class Matcher {
-        final BasicBlock guard;
-        final Value start;
-        final Instruction next;
-        final Map<Instruction, Instruction> pairs = new HashMap<>();
-
-        Matcher(BasicBlock guard, Value start, Instruction next) {
-            this.guard = guard;
-            this.start = start;
-            this.next = next;
-        }
-
-        boolean eq(Value g, Value l) {
-            if (l == next) return same(g, start);
-            if (l == iv) return false;
-            if (!(l instanceof Instruction li) || !body.contains(li.block)) return same(g, l);
-            Instruction known = pairs.get(li);
-            if (known != null) return known == g;
-            if (!(g instanceof Instruction gi) || gi.op != li.op || gi.ty != li.ty || gi.numOps() != li.numOps()
-                    || !Objects.equals(gi.pred, li.pred) || !Objects.equals(gi.typeText, li.typeText)) {
-                return false;
-            }
-            if (li.op == Op.PHI || li.op == Op.CALL || li.op == Op.KERNEL || li.isTerminator()) return false;
-            if (li.op == Op.LOAD && !unclobbered(gi)) return false;
-            for (int k = 0; k < li.numOps(); k++) {
-                if (!eq(gi.op(k), li.op(k))) return false;
-            }
-            pairs.put(li, gi);
-            return true;
-        }
-
-        /** A load in the guard's block with no store or call after it. */
-        private boolean unclobbered(Instruction load) {
-            if (load.block != guard) return false;
-            List<Instruction> insts = guard.insts;
-            for (int j = insts.indexOf(load) + 1; j < insts.size(); j++) {
-                Op op = insts.get(j).op;
-                if (op == Op.STORE || op == Op.CALL || op == Op.KERNEL) return false;
-            }
-            return true;
-        }
     }
 
     /**

@@ -28,10 +28,13 @@ import java.util.Set;
  * not 2^31: |fl(a/b) - a/b| <= 2^-53 |a/b| <= 2^-22 / |b| < 1/|b|, and 1/|b|
  * is the least distance from a/b to an integer other than a/b. Hence
  * trunc(fl(a/b)) = trunc(a/b), and a % b == 0 iff fl(a/b) is an integer.
- * A lane that may divide by 0 or -1 counts as exiting (a step in which some
- * lane may, as exiting at d), so a division that traps in the original
- * program still runs, in the original loop, and traps. Only in such lanes can
- * fptosi give poison; it is frozen, so the branch never depends on poison.
+ *
+ * A lane whose divisor is 0 or -1 counts as exiting, so a division that traps
+ * in the original program still runs, in the original loop, and traps. For a
+ * constant divisor 0 or -1 every step enters at d; for a divisor d + c one
+ * compare tells whether any of the four lanes is 0 or -1, and the step then
+ * enters at d; any other divisor is compared lane by lane. Only in such lanes
+ * can fptosi give poison; it is frozen, so the branch never depends on poison.
  *
  * A load reads the four neighbors a[..][d+c], ..., a[..][d+c+3s] at once.
  * When they are not all inside the object (the element number of the lowest
@@ -54,7 +57,7 @@ final class LaneKernel {
     private final List<Value> args;
     private final Map<Value, String> vectors = new HashMap<>();
     private final Map<Instruction, String[]> quotients = new HashMap<>();
-    /** Per lane: may divide by 0 or -1. Per step: may divide so in some lane, or a load leaves its object. */
+    /** Per lane: divides by 0 or -1. Per step: some lane's divisor d + c is 0 or -1, or a load leaves its object. */
     private final List<String> vectorFaults = new ArrayList<>();
     private final List<String> scalarFaults = new ArrayList<>();
     private int temps;
@@ -223,7 +226,7 @@ final class LaneKernel {
                 + " poison, <4 x i32> <i32 3, i32 2, i32 1, i32 0>");
     }
 
-    /** Records the lanes that may divide by 0 or -1 (where the original loop traps). */
+    /** Records the lanes that divide by 0 or -1 (where the original loop traps). */
     private void fault(Value divisor) {
         if (divisor instanceof Const c) {
             if (c.value == 0 || c.value == -1) scalarFaults.add("true");
@@ -237,11 +240,6 @@ final class LaneKernel {
             long shift = offset + 1 + (step > 0 ? span : 0);
             String moved = emit("add i32 {0}, " + Const.normalize(Ty.I32, shift));
             scalarFaults.add(emit("icmp ule i32 " + moved + ", " + (span + 1)));
-            return;
-        }
-        if (!(divisor instanceof Instruction i) || !body.contains(i.block)) {
-            String moved = emit("add i32 " + arg(divisor) + ", 1");
-            scalarFaults.add(emit("icmp ule i32 " + moved + ", 1"));
             return;
         }
         String lanes = value(divisor);

@@ -20,6 +20,8 @@ import java.util.List;
  * - Over the same root, two paths that step through the same types and
  *   whose indices are constants that differ at some level (different struct
  *   fields, a[0] vs a[1]) do not overlap.
+ * - Identical paths except for one pair of indices i+c and i+k with
+ *   different offsets also name separate elements (see OffsetGeps).
  * Anything else may overlap.
  */
 public final class Alias {
@@ -61,6 +63,7 @@ public final class Alias {
             if (rq instanceof Argument && isAlloca(rp)) return false;
             return true;
         }
+        if (OffsetGeps.separated(p, q)) return false;
         List<Instruction> a = path(p);
         List<Instruction> b = path(q);
         if (a == null || b == null || a.size() != b.size()) return true;

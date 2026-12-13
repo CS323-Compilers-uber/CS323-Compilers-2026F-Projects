@@ -7,11 +7,12 @@ import impl.ir.Runtime;
 /**
  * The pass pipeline, run on the whole module before printing.
  *
- * Core pipeline (base + Group 1 + essential Group 2):
+ * Core pipeline (base + Group 1 + essential Group 2 + selected Group 3):
  * 1. SSA construction and local/CFG clean-up (Cfg, Mem2Reg, Simplify/Dce).
  * 2. Global scalar promotion in loops (PromoteGlobals) and GVN with redundant
  *    load elimination (Gvn).
  * 3. Counted-loop unrolling (Unroll) and strength reduction (StrengthReduce).
+ * 4. clang -O0 lowering: offset GEPs (OffsetGeps) and phi demotion (DemotePhis).
  */
 public final class Optimizer {
     private final Module module;
@@ -50,7 +51,9 @@ public final class Optimizer {
                 Gvn.run(f);
                 Simplify.run(f);
             }
+            OffsetGeps.run(f);
             StrengthReduce.multiplies(f);
+            DemotePhis.run(f);
         }
     }
 }

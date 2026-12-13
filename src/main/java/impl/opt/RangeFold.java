@@ -10,6 +10,7 @@ import impl.ir.Value;
 import impl.opt.Ranges.Interval;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Removes work that integer ranges (see Ranges) show to be unnecessary
@@ -20,6 +21,7 @@ import java.util.List;
  *   constant. This decides compares: a bounds test of an index known to be
  *   in range, the in-object guard of a speculated load, a branch on such a
  *   test.
+ * - Compare a positive threshold against a quotient via a wide product.
  * - x srem y with 0 <= x < y becomes x.
  * - Division by a constant of a non-negative x is expanded without the
  *   sign corrections (StrengthReduce.divide with nonNegative): x % 2^k
@@ -41,10 +43,10 @@ public final class RangeFold {
     /** At most this many conditional subtractions replace a remainder. */
     private static final int MAX_STAGES = 3;
 
-    private enum Kind { CONSTANT, DIVIDEND, NON_NEGATIVE_DIVISION, REDUCTION, LINEAR_DIVISION }
+    private enum Kind { PRODUCT_TEST, CONSTANT, DIVIDEND, NON_NEGATIVE_DIVISION, REDUCTION, LINEAR_DIVISION }
 
     /**
-     * Replace at by the constant, by its first operand, by a division without
+     * Replace at by a product test, the constant, by its first operand, by a division without
      * sign corrections, by conditional subtractions (range is the dividend's
      * interval), or by a division of the linear dividend fold.
      */
@@ -53,16 +55,17 @@ public final class RangeFold {
     /** A dividend x = c * a + b (b possibly the constant 0). */
     private record Linear(Instruction x, Value a, long c, Value b) {}
 
-    public static boolean run(Function f) {
-        return run(f, true);
-    }
-
     /**
      * Without divisions only constants and x srem y -> x are rewritten;
      * divisions by constants are left for a later run (after unrolling, so
      * that each unrolled step's remainder bounds the next step's dividend).
      */
     public static boolean run(Function f, boolean divisions) {
+        return run(f, divisions, Set.of());
+    }
+
+    /** As run(f, divisions), but the remainders in plain are not given the linear division (see ModFold). */
+    public static boolean run(Function f, boolean divisions, Set<Instruction> plain) {
         Ranges r = Ranges.of(f);
         // Decide everything first: the analysis refers to the compares that
         // the rewrites remove.
@@ -70,7 +73,7 @@ public final class RangeFold {
         for (BasicBlock b : f.blocks) {
             if (!r.isReachable(b)) continue;
             for (Instruction i : b.insts) {
-                Rewrite w = decide(i, r, divisions);
+                Rewrite w = decide(i, r, divisions, plain.contains(i));
                 if (w != null) rewrites.add(w);
             }
         }
@@ -80,6 +83,7 @@ public final class RangeFold {
             if (i.block == null) continue;
             // Operands are read now: earlier rewrites may have replaced them.
             Value v = switch (w.kind()) {
+                case PRODUCT_TEST -> productTest(i);
                 case CONSTANT -> w.constant();
                 case DIVIDEND -> i.op(0);
                 case NON_NEGATIVE_DIVISION -> StrengthReduce.divide(i, i.op(0), ((Const) i.op(1)).value, i.op == Op.SREM, true);
@@ -94,18 +98,42 @@ public final class RangeFold {
         return changed;
     }
 
-    private static Rewrite decide(Instruction i, Ranges r, boolean divisions) {
+    // For a,d > 0, a <= x / d iff a*d <= x. For x < 0 both are false.
+    // Widen before multiplying so even the product of two INT_MAXs fits.
+    private static Value productTest(Instruction i) {
+        int side = i.pred.equals("sle") ? 0 : 1;
+        if (!(i.op(1 - side) instanceof Instruction q) || q.op != Op.SDIV) return null;
+        Instruction a = Instruction.cast(Op.SEXT, i.op(side), Ty.I64);
+        Instruction d = Instruction.cast(Op.SEXT, q.op(1), Ty.I64);
+        Instruction x = Instruction.cast(Op.SEXT, q.op(0), Ty.I64);
+        Instruction product = Instruction.binary(Op.MUL, a, d);
+        Instruction test = Instruction.icmp("sle", product, x);
+        for (Instruction t : List.of(a, d, x, product, test)) i.block.insertBefore(i, t);
+        return test;
+    }
+
+    private static Rewrite decide(Instruction i, Ranges r, boolean divisions, boolean plain) {
         if (!Ranges.isInt(i.ty) || !(i.op == Op.PHI || i.isPureValue()) || i.op == Op.CALL) return null;
         Interval v = r.range(i);
         if (v == null) return null;
         if (v.isConstant()) return new Rewrite(i, Kind.CONSTANT, Const.of(i.ty, v.lo()), null, false);
+        if (i.op == Op.ICMP && (i.pred.equals("sle") || i.pred.equals("sge"))) {
+            int side = i.pred.equals("sle") ? 0 : 1;
+            if (i.op(1 - side) instanceof Instruction q && q.op == Op.SDIV && q.ty == Ty.I32
+                    && q.block == i.block && q.users.size() == 1 && !(q.op(1) instanceof Const)) {
+                Interval a = r.at(i.op(side), i.block), d = r.at(q.op(1), i.block);
+                if (a != null && a.lo() > 0 && d != null && d.lo() > 0) {
+                    return new Rewrite(i, Kind.PRODUCT_TEST, null, null, false);
+                }
+            }
+        }
         if (i.op != Op.SREM && i.op != Op.SDIV) return null;
         Interval x = r.at(i.op(0), i.block), y = r.at(i.op(1), i.block);
         if (x == null || y == null) return null;
         if (i.op == Op.SREM && x.lo() >= 0 && x.hi() < y.lo()) return new Rewrite(i, Kind.DIVIDEND, null, null, false);
         if (!divisions || i.ty != Ty.I32 || !(i.op(1) instanceof Const d)) return null;
         if (i.op == Op.SREM && stages(x, d.value) != null) return new Rewrite(i, Kind.REDUCTION, null, x, false);
-        Interval fold = linearRange(linear(i.op(0), true), r, i.block);
+        Interval fold = plain ? null : linearRange(linear(i.op(0), true), r, i.block);
         if (fold != null) return new Rewrite(i, Kind.LINEAR_DIVISION, null, null, fold.lo() >= 0);
         if (x.lo() >= 0) return new Rewrite(i, Kind.NON_NEGATIVE_DIVISION, null, null, false);
         return null;

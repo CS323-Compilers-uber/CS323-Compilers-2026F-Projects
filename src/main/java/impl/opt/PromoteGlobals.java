@@ -13,6 +13,7 @@ import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -38,7 +39,7 @@ public final class PromoteGlobals {
         for (BasicBlock b : dom.rpo) {
             for (BasicBlock h : b.successors()) {
                 if (!dom.dominates(h, b)) continue;
-                Set<BasicBlock> body = loops.computeIfAbsent(h, k -> new HashSet<>(List.of(h)));
+                Set<BasicBlock> body = loops.computeIfAbsent(h, k -> new LinkedHashSet<>(List.of(h)));
                 Deque<BasicBlock> work = new ArrayDeque<>();
                 if (body.add(b)) work.push(b);
                 while (!work.isEmpty()) {

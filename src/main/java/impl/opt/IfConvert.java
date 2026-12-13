@@ -24,7 +24,8 @@ import java.util.Set;
  * X must be safe to run when c is false:
  * - arithmetic that cannot trap (no division by a variable);
  * - loads and stores only at addresses that A itself already accessed, so
- *   they are known to be valid; such an address is computed outside the arm.
+ *   they are known to be valid; such an address is computed outside the arm
+ *   (or both arms of a diamond end with a store to one address, see pairedStores).
  * A store "*p = v" becomes "*p = select(c, v, *p)": when the arm would not
  * have run, memory keeps its value. A phi in J becomes a select in A.
  * An arm may also load an array element that A did not access (at most
@@ -100,12 +101,18 @@ public final class IfConvert {
         if (join == a) return false;
 
         Set<Value> accessed = accessed(a);
-        if (!safe(armTrue, accessed) || !safe(armFalse, accessed)) return false;
+        List<Instruction> pair = armTrue != null && armFalse != null ? pairedStores(armTrue, armFalse) : List.of();
+        if (!safe(armTrue, accessed, pair) || !safe(armFalse, accessed, pair)) return false;
         if (guarded(armTrue, accessed) + guarded(armFalse, accessed) > MAX_GUARDED) return false;
 
         Value c = term.op(0);
-        hoist(a, term, armTrue, c, true, accessed);
-        hoist(a, term, armFalse, c, false, accessed);
+        hoist(a, term, armTrue, c, true, accessed, pair);
+        hoist(a, term, armFalse, c, false, accessed, pair);
+        if (!pair.isEmpty()) {
+            Instruction v = insert(a, term, Instruction.select(c, pair.get(0).op(0), pair.get(1).op(0)));
+            insert(a, term, Instruction.store(v, pair.get(0).op(1)));
+            for (Instruction s : pair) s.dropOperands();
+        }
         for (Instruction phi : join.phis()) {
             Value whenTrue = phi.incoming(armTrue != null ? armTrue : a);
             Value whenFalse = phi.incoming(armFalse != null ? armFalse : a);
@@ -223,7 +230,7 @@ public final class IfConvert {
      * indices i1, i2). Any further level (a struct field, a word of a struct)
      * must have a constant index in range. Null if p has another shape.
      */
-    static List<Instruction> arrayLevels(Value p) {
+    private static List<Instruction> arrayLevels(Value p) {
         List<Instruction> path = Alias.path(p);
         Value root = Alias.root(p);
         if (path == null || !Alias.isObject(root)) return null;
@@ -281,16 +288,40 @@ public final class IfConvert {
     }
 
     /** N of the array type text "[N x T]". */
-    static long length(String arrayType) {
+    private static long length(String arrayType) {
         return Long.parseLong(arrayType.substring(1, arrayType.indexOf(" x ")));
     }
 
     /** T of the array type text "[N x T]". */
-    static String element(String arrayType) {
+    private static String element(String arrayType) {
         return arrayType.substring(arrayType.indexOf(" x ") + 3, arrayType.length() - 1);
     }
 
-    private static boolean safe(BasicBlock arm, Set<Value> accessed) {
+    /**
+     * The two stores of a diamond whose arms each end their memory accesses
+     * with one store to the same address (tmp[k] = a[i] / tmp[k] = a[j] in a
+     * merge). One of them runs whichever way A branches, so the address is
+     * valid, and they become one store of select(c, vTrue, vFalse) in A.
+     * Empty if the arms have another shape.
+     */
+    private static List<Instruction> pairedStores(BasicBlock x, BasicBlock y) {
+        Instruction sx = lastStore(x);
+        Instruction sy = lastStore(y);
+        if (sx == null || sy == null || sx.op(0).ty != Ty.I32 || sy.op(0).ty != Ty.I32) return List.of();
+        return SinkStores.sameAddress(sx.op(1), sy.op(1), 0) ? List.of(sx, sy) : List.of();
+    }
+
+    /** The only store of the arm, if no load follows it; else null. */
+    private static Instruction lastStore(BasicBlock arm) {
+        Instruction store = null;
+        for (Instruction i : arm.insts) {
+            if ((i.op == Op.STORE || i.op == Op.LOAD) && store != null) return null;
+            if (i.op == Op.STORE) store = i;
+        }
+        return store;
+    }
+
+    private static boolean safe(BasicBlock arm, Set<Value> accessed, List<Instruction> pair) {
         if (arm == null) return true;
         Set<Instruction> inArm = new HashSet<>(arm.insts);
         for (Instruction i : arm.insts) {
@@ -301,6 +332,7 @@ public final class IfConvert {
                     if (!accessed.contains(p) && !Alias.isObject(p) && arrayLevels(p) == null) return false;
                 }
                 case STORE -> {
+                    if (pair.contains(i)) continue;
                     if (!accessed.contains(i.op(1)) || inArm.contains(i.op(1)) || i.op(0).ty != Ty.I32) return false;
                 }
                 case SDIV, SREM -> {
@@ -330,11 +362,12 @@ public final class IfConvert {
     }
 
     private static void hoist(BasicBlock a, Instruction term, BasicBlock arm, Value c, boolean onTrue,
-                              Set<Value> accessed) {
+                              Set<Value> accessed, List<Instruction> pair) {
         if (arm == null) return;
         for (Instruction i : new ArrayList<>(arm.insts)) {
             if (i.isTerminator()) continue;
             arm.insts.remove(i);
+            if (pair.contains(i)) continue;
             if (i.op == Op.STORE) {
                 Value p = i.op(1);
                 Instruction old = insert(a, term, Instruction.load(Ty.I32, p));

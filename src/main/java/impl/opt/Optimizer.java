@@ -1,8 +1,11 @@
 package impl.opt;
 
 import impl.ir.Function;
+import impl.ir.Instruction;
 import impl.ir.Module;
 import impl.ir.Runtime;
+import java.util.HashSet;
+import java.util.Set;
 
 /**
  * The pass pipeline, run on the whole module before printing.
@@ -32,14 +35,9 @@ public final class Optimizer {
             if (TailRecursion.run(f)) {
                 Simplify.run(f);
                 Cfg.simplify(f);
-                if (Rotate.run(f)) {
-                    Simplify.run(f);
-                    Cfg.simplify(f);
-                }
             }
         }
         Inliner.run(module);
-        PropagateArgs.run(module);
         NarrowArrays.run(module);
         for (Function f : module.functions) {
             ExpandMemOps.run(f);
@@ -72,16 +70,26 @@ public final class Optimizer {
                 Gvn.run(f);
                 Simplify.run(f);
             }
-            // Divisions by constants after unrolling: each unrolled step's
-            // remainder then bounds the next step's dividend (RangeFold).
-            if (RangeFold.run(f) | StrengthReduce.run(f)) {
+            // A loop entered with non-negative values gets a copy that ranges
+            // know to stay so, where recurrences through remainders fold.
+            Set<Instruction> plain = new HashSet<>();
+            if (SignVersion.run(f) | ModFold.run(f, plain)) {
                 Simplify.run(f);
                 Gvn.run(f);
                 Simplify.run(f);
             }
-            SkipAhead.run(f);
+            // Divisions by constants after unrolling: each unrolled step's
+            // remainder then bounds the next step's dividend (RangeFold).
+            if (RangeFold.run(f, true, plain) | StrengthReduce.run(f)) {
+                Simplify.run(f);
+                Gvn.run(f);
+                Simplify.run(f);
+            }
             OffsetGeps.run(f);
+            SkipAhead.run(f);
             Remat.run(f);
+            PointerIv.run(f);
+            StrengthReduce.multiplies(f);
             DemotePhis.run(f);
         }
     }

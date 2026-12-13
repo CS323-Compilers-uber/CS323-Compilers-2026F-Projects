@@ -18,8 +18,8 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Out-of-SSA for clang -O0 (run last): int phis that can share one stack
- * slot are replaced by that slot.
+ * Out-of-SSA for clang -O0 (run last): int and pointer phis that can share
+ * one stack slot are replaced by that slot.
  *
  * clang -O0 keeps every value that crosses a block boundary in a stack slot
  * anyway, but a phi costs more than a variable in memory: a copy (load and
@@ -36,22 +36,22 @@ import java.util.Set;
  * it already). Each block also gets at most one store per web. Then s always
  * holds the one live member, so every use of a member may load s.
  *
- * Webs that receive a common value are tried as one web first (value-based
- * coalescing, as in Boissinot et al., CGO 2009): a rotated loop gives a
- * variable one phi in the body and one at the exit, both fed by the latch,
- * and one slot lets the latch store the value once. A store in an edge block
- * (only a jump) whose predecessor stores the same value is dropped, and edge
- * blocks that are all of a block's successors and store the same value hand
- * the store to that block; the emptied edge blocks are then bypassed.
+ * Afterwards a value v of block d that d stores into a slot (the last store
+ * to that slot in d) is in the slot on the edges out of d. In a block whose
+ * only predecessor is d, a use of v loads the slot instead, and a compare or
+ * cheap arithmetic on such values is computed again there. v is then no
+ * longer live out of d, which clang -O0 would pay for with a spill on every
+ * pass through d (the exit of an unrolled loop uses the last step's values).
  */
 public final class DemotePhis {
+    private static final int MAX_LEVEL = 2;
     private DemotePhis() {}
 
     public static boolean run(Function f) {
         List<Instruction> phis = new ArrayList<>();
         for (BasicBlock b : f.blocks) {
             for (Instruction i : b.phis()) {
-                if (i.ty == Ty.I32) phis.add(i);
+                if (i.ty == Ty.I32 || i.ty == Ty.PTR) phis.add(i);
             }
         }
         if (phis.isEmpty()) return false;
@@ -66,26 +66,82 @@ public final class DemotePhis {
         for (Instruction p : phis) webs.computeIfAbsent(find(parent, p), k -> new ArrayList<>()).add(p);
         Map<BasicBlock, List<BasicBlock>> preds = f.predecessors();
         boolean changed = false;
-        for (List<List<Instruction>> group : sharing(new ArrayList<>(webs.values()))) {
-            if (group.size() > 1) {
-                List<Instruction> merged = new ArrayList<>();
-                for (List<Instruction> web : group) merged.addAll(web);
-                Map<BasicBlock, Value> stores = plan(merged, preds);
-                if (stores != null) {
-                    demote(f, merged, stores);
-                    changed = true;
-                    continue;
+        for (List<Instruction> web : webs.values()) {
+            Map<BasicBlock, Value> stores = plan(web, preds);
+            if (stores == null) continue;
+            demote(f, web, stores);
+            changed = true;
+        }
+        if (changed) {
+            bypassEmptyBlocks(f);
+            reloadAfter(f);
+        }
+        return changed;
+    }
+
+    /** Uses of values that the only predecessor left in slots load them (see the class comment). */
+    private static void reloadAfter(Function f) {
+        Map<BasicBlock, List<BasicBlock>> preds = f.predecessors();
+        for (BasicBlock u : f.blocks) {
+            List<BasicBlock> ps = preds.get(u);
+            if (ps == null || ps.size() != 1 || ps.get(0) == u) continue;
+            BasicBlock d = ps.get(0);
+            Map<Instruction, Instruction> inSlot = new HashMap<>();
+            for (Instruction i : d.insts) {
+                if (i.op != Op.STORE || !(i.op(1) instanceof Instruction s) || !isSlot(s)) continue;
+                inSlot.values().removeIf(x -> x == s);
+                if (i.op(0) instanceof Instruction v && v.block == d) inSlot.put(v, s);
+            }
+            if (inSlot.isEmpty()) continue;
+            Instruction first = u.insts.get(u.firstNonPhi());
+            Map<Instruction, Instruction> memo = new HashMap<>();
+            for (Instruction user : new ArrayList<>(u.insts)) {
+                if (user.op == Op.PHI) continue;
+                for (int k = 0; k < user.numOps(); k++) {
+                    if (!(user.op(k) instanceof Instruction v) || v.block != d) continue;
+                    Instruction r = rebuild(v, u, first, inSlot, memo, 0);
+                    if (r != null) user.setOperand(k, r);
                 }
             }
-            for (List<Instruction> web : group) {
-                Map<BasicBlock, Value> stores = plan(web, preds);
-                if (stores == null) continue;
-                demote(f, web, stores);
-                changed = true;
-            }
         }
-        if (changed) bypassEmptyBlocks(f);
-        return changed;
+        Dce.run(f);
+    }
+
+    /** v recomputed at 'before' in u from the slots holding d's values, or null. */
+    private static Instruction rebuild(Instruction v, BasicBlock u, Instruction before,
+            Map<Instruction, Instruction> inSlot, Map<Instruction, Instruction> memo, int level) {
+        Instruction done = memo.get(v);
+        if (done != null) return done;
+        Instruction r;
+        Instruction slot = inSlot.get(v);
+        if (slot != null) {
+            r = Instruction.load(v.ty, slot);
+        } else if (level < MAX_LEVEL && (v.op == Op.ICMP || v.op.isBinary() && v.op != Op.SDIV && v.op != Op.SREM)) {
+            r = v.copy();
+            for (int k = 0; k < r.numOps(); k++) {
+                if (!(v.op(k) instanceof Instruction o) || o.block != v.block) continue;
+                Instruction c = rebuild(o, u, before, inSlot, memo, level + 1);
+                if (c == null) {
+                    r.dropOperands();
+                    return null;
+                }
+                r.setOperand(k, c);
+            }
+        } else {
+            return null;
+        }
+        u.insertBefore(before, r);
+        memo.put(v, r);
+        return r;
+    }
+
+    /** An i32 alloca only loaded and stored to directly (a slot of this pass). */
+    private static boolean isSlot(Instruction s) {
+        if (s.op != Op.ALLOCA || !"i32".equals(s.typeText)) return false;
+        for (Instruction u : s.users) {
+            if (u.op == Op.LOAD ? u.op(0) != s : u.op != Op.STORE || u.op(0) == s) return false;
+        }
+        return true;
     }
 
     /** The store to place at the end of each block, or null if the web's members interfere. */
@@ -110,61 +166,7 @@ public final class DemotePhis {
                 if (previous != null && !Simplify.same(previous, v)) return null;
             }
         }
-        // An edge block after a block that stores the same value needs no store.
-        for (BasicBlock e : new ArrayList<>(stores.keySet())) {
-            List<BasicBlock> ps = preds.get(e);
-            if (!isEdge(e) || ps.size() != 1) continue;
-            Value before = stores.get(ps.get(0));
-            if (before != null && Simplify.same(before, stores.get(e))) stores.remove(e);
-        }
-        // Edge blocks that are all of p's successors and store one value: store it in p
-        // instead, if no member is live at the end of p.
-        Map<BasicBlock, List<BasicBlock>> byPred = new LinkedHashMap<>();
-        for (BasicBlock e : stores.keySet()) {
-            List<BasicBlock> ps = preds.get(e);
-            if (isEdge(e) && ps.size() == 1) byPred.computeIfAbsent(ps.get(0), k -> new ArrayList<>()).add(e);
-        }
-        for (Map.Entry<BasicBlock, List<BasicBlock>> en : byPred.entrySet()) {
-            BasicBlock p = en.getKey();
-            List<BasicBlock> edges = en.getValue();
-            if (stores.containsKey(p) || !new HashSet<>(p.successors()).equals(new HashSet<>(edges))) continue;
-            Value v = stores.get(edges.get(0));
-            boolean ok = true;
-            for (BasicBlock e : edges) ok &= Simplify.same(v, stores.get(e));
-            for (Instruction q : web) ok &= !liveOut.get(q).contains(p);
-            if (!ok) continue;
-            for (BasicBlock e : edges) stores.remove(e);
-            stores.put(p, v);
-        }
         return stores;
-    }
-
-    private static boolean isEdge(BasicBlock b) {
-        return b.insts.size() == 1 && b.terminator().op == Op.BR;
-    }
-
-    /** Webs grouped when they receive a common instruction value (union-find over the webs). */
-    private static List<List<List<Instruction>>> sharing(List<List<Instruction>> webs) {
-        int[] up = new int[webs.size()];
-        for (int k = 0; k < up.length; k++) up[k] = k;
-        Map<Value, Integer> receiver = new HashMap<>();
-        for (int k = 0; k < webs.size(); k++) {
-            for (Instruction p : webs.get(k)) {
-                for (Value v : p.operands()) {
-                    if (!(v instanceof Instruction i) || i.op == Op.PHI) continue;
-                    Integer other = receiver.putIfAbsent(v, k);
-                    if (other != null) up[root(up, other)] = root(up, k);
-                }
-            }
-        }
-        Map<Integer, List<List<Instruction>>> groups = new LinkedHashMap<>();
-        for (int k = 0; k < webs.size(); k++) groups.computeIfAbsent(root(up, k), x -> new ArrayList<>()).add(webs.get(k));
-        return new ArrayList<>(groups.values());
-    }
-
-    private static int root(int[] up, int k) {
-        while (up[k] != k) k = up[k] = up[up[k]];
-        return k;
     }
 
     /** Blocks at whose end the phi is live (SSA liveness; a phi use counts at the end of its edge's source). */
@@ -195,7 +197,8 @@ public final class DemotePhis {
     }
 
     private static void demote(Function f, List<Instruction> web, Map<BasicBlock, Value> stores) {
-        Instruction slot = Instruction.alloca("i32");
+        Ty ty = web.get(0).ty;
+        Instruction slot = Instruction.alloca(ty.text);
         f.entry().insert(0, slot);
         for (Map.Entry<BasicBlock, Value> e : stores.entrySet()) {
             BasicBlock b = e.getKey();
@@ -213,7 +216,7 @@ public final class DemotePhis {
                 for (Instruction u : e.getValue()) {
                     if (first == null || b.insts.indexOf(u) < b.insts.indexOf(first)) first = u;
                 }
-                Instruction load = Instruction.load(Ty.I32, slot);
+                Instruction load = Instruction.load(ty, slot);
                 b.insertBefore(first, load);
                 for (Instruction u : e.getValue()) u.replaceOperand(p, load);
             }

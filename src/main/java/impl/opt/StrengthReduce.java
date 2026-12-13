@@ -52,6 +52,29 @@ public final class StrengthReduce {
         return changed;
     }
 
+    /**
+     * x * (2^k + 1) -> (x << k) + x and x * (2^k - 1) -> (x << k) - x: two
+     * one-cycle operations instead of a three-cycle multiply, which runs on
+     * a single port. Run after RangeFold and ModFold, which read linear forms
+     * from the multiplies.
+     */
+    public static boolean multiplies(Function f) {
+        boolean changed = false;
+        for (BasicBlock b : f.blocks) {
+            for (Instruction i : new ArrayList<>(b.insts)) {
+                if (i.op != Op.MUL || i.ty != Ty.I32 || !(i.op(1) instanceof Const c) || c.value < 3) continue;
+                Op op = Long.bitCount(c.value - 1) == 1 ? Op.ADD : Long.bitCount(c.value + 1) == 1 ? Op.SUB : null;
+                if (op == null) continue;
+                long k = Long.numberOfTrailingZeros(op == Op.ADD ? c.value - 1 : c.value + 1);
+                Value shifted = bin(i, Op.SHL, i.op(0), Const.i32(k));
+                i.replaceAllUsesWith(bin(i, op, shifted, i.op(0)));
+                i.erase();
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
     private static Value rewrite(Instruction i, boolean divisions) {
         if (i.ty != Ty.I32) return null;
         if (divisions && (i.op == Op.SDIV || i.op == Op.SREM) && i.op(1) instanceof Const c) {

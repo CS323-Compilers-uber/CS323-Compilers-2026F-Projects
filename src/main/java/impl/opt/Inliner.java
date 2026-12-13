@@ -32,7 +32,6 @@ public final class Inliner {
     private static final int SINGLE_CALLER = 400;
     private static final int CALLER_LIMIT = 4000;
     private static final int RECURSIVE_SMALL = 120;
-    private static final int RECURSIVE_LEVELS = 8;
 
     private Inliner() {}
 
@@ -60,40 +59,28 @@ public final class Inliner {
                 }
             }
         }
-        for (Function f : module.functions) unrollRecursion(f);
+        for (Function f : module.functions) {
+            for (int round = 0; round < 2; round++) unrollRecursion(f);
+            guardBaseCase(f);
+        }
         module.functions.removeIf(g -> !g.name.equals("main0") && !isCalled(module, g));
     }
 
     /**
      * Recursion unrolling: each self-call of a small recursive function is
-     * replaced once by a copy of the original body (whose own self-calls stay
-     * calls). The recursion then advances two levels per call, which halves
-     * the number of calls, each a full frame setup under clang -O0.
-     *
-     * A function left with one self-call (a tail-recursion loop around a
-     * single call, as fib after TailRecursion) grows linearly, so it is
-     * unrolled again while it stays small, up to RECURSIVE_LEVELS levels per
-     * call (GCC's max-inline-recursive-depth is 8 by default).
+     * replaced by a snapshot of the body. Two rounds cover up to four
+     * levels. Limit both the body size and the number of copies, since
+     * branching recursion can grow exponentially.
      */
     private static void unrollRecursion(Function f) {
-        unrollRecursionOnce(f);
-        for (int levels = 2; levels < RECURSIVE_LEVELS && selfCalls(f) == 1; levels *= 2) {
-            if (!unrollRecursionOnce(f)) break;
-        }
-    }
-
-    private static int selfCalls(Function f) {
-        int n = 0;
+        if (f.name.equals("main0") || f.instructionCount() > RECURSIVE_SMALL) return;
+        List<Instruction> sites = new ArrayList<>();
         for (BasicBlock b : f.blocks) {
             for (Instruction i : b.insts) {
-                if (i.op == Op.CALL && i.callee == f) n++;
+                if (i.op == Op.CALL && i.callee == f) sites.add(i);
             }
         }
-        return n;
-    }
-
-    private static boolean unrollRecursionOnce(Function f) {
-        if (f.name.equals("main0") || !isRecursive(f) || f.instructionCount() > RECURSIVE_SMALL) return false;
+        if (sites.isEmpty() || sites.size() > 4) return;
         // Snapshot of the body: a wrapper that calls f, with that call inlined.
         Function snapshot = new Function(f.name, f.retTy, false);
         List<Value> args = new ArrayList<>();
@@ -105,14 +92,47 @@ public final class Inliner {
         entry.append(wrapped);
         entry.append(Instruction.ret(f.retTy == Ty.VOID ? null : wrapped));
         inline(snapshot, wrapped, f);
-        List<Instruction> sites = new ArrayList<>();
-        for (BasicBlock b : f.blocks) {
-            for (Instruction i : b.insts) {
-                if (i.op == Op.CALL && i.callee == f) sites.add(i);
+        for (Instruction site : sites) inline(f, site, snapshot);
+    }
+
+    // A recursive base case of the form "if (a < c) return b" can be
+    // checked at the call site. Only arguments and constants are available
+    // there. The entry and return must contain no other work or effects.
+    private static void guardBaseCase(Function f) {
+        BasicBlock entry = f.entry();
+        if (f.name.equals("main0") || f.retTy != Ty.I32) return;
+        if (entry.insts.size() != 2 || entry.terminator().op != Op.CONDBR) return;
+        Instruction cmp = entry.insts.get(0);
+        if (cmp.op != Op.ICMP || entry.terminator().op(0) != cmp) return;
+        BasicBlock base = entry.successors().get(0);
+        if (base.insts.size() != 1 || base.terminator().op != Op.RET) return;
+        Value result = base.terminator().op(0);
+        if (result instanceof Instruction) return;
+        for (BasicBlock b : new ArrayList<>(f.blocks)) {
+            for (Instruction call : new ArrayList<>(b.insts)) {
+                if (call.op != Op.CALL || call.callee != f) continue;
+                BasicBlock site = call.block;
+                BasicBlock rest = splitAfter(f, call);
+                BasicBlock recur = f.newBlock("recur");
+                site.insts.remove(call);
+                Instruction test = Instruction.icmp(cmp.pred, actual(call, cmp.op(0)), actual(call, cmp.op(1)));
+                site.append(test);
+                site.append(Instruction.condbr(test, rest, recur));
+                recur.append(call);
+                recur.append(Instruction.br(rest));
+                Instruction phi = Instruction.phi(Ty.I32);
+                call.replaceAllUsesWith(phi);
+                phi.addIncoming(actual(call, result), site);
+                phi.addIncoming(call, recur);
+                rest.insert(0, phi);
+                f.blocks.addAll(f.blocks.indexOf(site) + 1, List.of(recur, rest));
             }
         }
-        for (Instruction site : sites) inline(f, site, snapshot);
-        return true;
+    }
+
+    private static Value actual(Instruction call, Value v) {
+        int index = call.callee.params.indexOf(v);
+        return index < 0 ? v : call.op(index);
     }
 
     private static boolean isCalled(Module module, Function g) {
@@ -143,17 +163,22 @@ public final class Inliner {
         return false;
     }
 
-    /** Replaces call by a copy of source's body (source is the callee or a snapshot of it). */
-    private static void inline(Function caller, Instruction call, Function callee) {
+    private static BasicBlock splitAfter(Function caller, Instruction call) {
         BasicBlock site = call.block;
-
-        // Split the block after the call.
         BasicBlock rest = caller.newBlock(site.name + ".cont");
         int at = site.insts.indexOf(call);
         List<Instruction> tail = new ArrayList<>(site.insts.subList(at + 1, site.insts.size()));
         site.insts.subList(at + 1, site.insts.size()).clear();
         for (Instruction i : tail) rest.append(i);
         for (BasicBlock s : rest.successors()) s.replacePhiIncomingBlock(site, rest);
+
+        return rest;
+    }
+
+    /** Replaces call by a copy of the callee or its snapshot. */
+    private static void inline(Function caller, Instruction call, Function callee) {
+        BasicBlock site = call.block;
+        BasicBlock rest = splitAfter(caller, call);
 
         // Clone the callee.
         Map<Value, Value> values = new HashMap<>();

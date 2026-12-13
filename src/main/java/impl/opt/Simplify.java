@@ -86,6 +86,15 @@ public final class Simplify {
             a = i.op(0);
             b = i.op(1);
         }
+        // Two zero tests can share one comparison after short-circuit lowering.
+        if (i.ty == Ty.I1 && (i.op == Op.AND || i.op == Op.OR)
+                && a instanceof Instruction x && x.op == Op.ICMP && isConst(x.op(1), 0)
+                && b instanceof Instruction y && y.op == Op.ICMP && isConst(y.op(1), 0)
+                && x.pred.equals(i.op == Op.AND ? "eq" : "ne") && y.pred.equals(x.pred)
+                && x.op(0).ty == y.op(0).ty && x.users.size() == 1 && y.users.size() == 1) {
+            Value bits = insertBefore(i, Instruction.binary(Op.OR, x.op(0), y.op(0)));
+            return insertBefore(i, Instruction.icmp(x.pred, bits, x.op(1)));
+        }
         long ones = i.ty == Ty.I1 ? 1 : -1;
         switch (i.op) {
             case ADD -> {
@@ -179,6 +188,15 @@ public final class Simplify {
             if (isTrue) return c;
             return insertBefore(i, Instruction.binary(Op.XOR, c, Const.i1(true)));
         }
+        // x % 2^k == 0 (or != 0): a remainder is zero exactly when the low k bits are,
+        // whatever the sign of x, so the remainder's sign fix-up is not needed.
+        if ((i.pred.equals("eq") || i.pred.equals("ne")) && isConst(b, 0)
+                && a instanceof Instruction r && r.op == Op.SREM && r.op(1) instanceof Const d
+                && d.value > 1 && Long.bitCount(d.value) == 1) {
+            Instruction low = insertBefore(i, Instruction.binary(Op.AND, r.op(0), Const.of(r.ty, d.value - 1)));
+            i.setOperand(0, low);
+            mutated = true;
+        }
         return null;
     }
 
@@ -195,6 +213,14 @@ public final class Simplify {
     private Value select(Instruction i) {
         if (i.op(0) instanceof Const c) return c.value != 0 ? i.op(1) : i.op(2);
         if (same(i.op(1), i.op(2))) return i.op(1);
+        // Add the Boolean as 0 or 1 when only the increment and this select
+        // use the old count. This exposes a private sum to Unroll.
+        if (i.ty == Ty.I32 && i.op(1) instanceof Instruction a && a.op == Op.ADD
+                && a.users.size() == 1 && a.op(0) == i.op(2) && isConst(a.op(1), 1)
+                && i.op(2).users.size() == 2) {
+            Value bit = insertBefore(i, Instruction.cast(Op.ZEXT, i.op(0), Ty.I32));
+            return insertBefore(i, Instruction.binary(Op.ADD, i.op(2), bit));
+        }
         return null;
     }
 

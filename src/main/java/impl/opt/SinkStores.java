@@ -68,7 +68,7 @@ public final class SinkStores {
     }
 
     /** Equal addresses: the same value, or equal getelementptr chains. */
-    private static boolean sameAddress(Value a, Value b, int depth) {
+    static boolean sameAddress(Value a, Value b, int depth) {
         if (Simplify.same(a, b)) return true;
         if (depth > MAX_CHAIN || !(a instanceof Instruction x) || !(b instanceof Instruction y)) return false;
         if (x.op != Op.GEP || y.op != Op.GEP || !x.typeText.equals(y.typeText) || x.numOps() != y.numOps()) {

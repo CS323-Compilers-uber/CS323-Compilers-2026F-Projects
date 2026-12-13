@@ -19,7 +19,8 @@ import java.util.Map;
  * per iteration (a store at the latch, a load at the header), which puts a
  * store-to-load forwarding delay on each recurrence. In a block of k
  * iterations the carried values stay in registers in between, and the
- * induction variable and branch overhead is paid once.
+ * induction variable and branch overhead is paid once. Smaller bodies fit
+ * more copies before spills and code size outweigh the saved branches.
  *
  * Shape: a block B that is its own latch, ending in
  *   i' = add i, s   (i a phi of B; s a constant or defined outside B)
@@ -41,6 +42,8 @@ import java.util.Map;
  * (see RangeFold: conditional subtraction, folded magic multiplier).
  */
 public final class Unroll {
+    private static final int SIXTEEN = 12;
+    private static final int EIGHT = 24;
     private static final int FOUR = 40;
     private static final int TWO = 100;
 
@@ -86,8 +89,7 @@ public final class Unroll {
         List<Instruction> phis = b.phis();
         List<Instruction> body = new ArrayList<>();
         for (Instruction i : b.insts) {
-            // A call costs far more than the loop overhead that unrolling saves.
-            if (i.op == Op.ALLOCA || i.op == Op.CALL) return false;
+            if (i.op == Op.ALLOCA) return false;
             if (i.op != Op.PHI && i != term) body.add(i);
             // Values of B may leave B only through phis of exit, on the edge from B.
             for (Instruction u : i.users) {
@@ -98,8 +100,11 @@ public final class Unroll {
                 }
             }
         }
-        int k = body.size() <= FOUR ? 4 : body.size() <= TWO ? 2 : 0;
+        int k = body.size() <= SIXTEEN ? 16 : body.size() <= EIGHT ? 8
+                : body.size() <= FOUR ? 4 : body.size() <= TWO ? 2 : 0;
         if (k == 0) return false;
+        // A call already amortizes the loop branch. Avoid growing call sites further.
+        if (k > 4 && body.stream().anyMatch(i -> i.op == Op.CALL)) k = 4;
         boolean peel = false;
         for (Instruction p : phis) {
             peel |= p.incoming(b) instanceof Instruction r && r.block == b && r.op == Op.SREM
@@ -154,16 +159,34 @@ public final class Unroll {
 
         // loop: phis, then k copies of the body.
         Map<Instruction, Instruction> heads = new HashMap<>();
+        // Split a private sum into two alternating chains. No intermediate
+        // value may be observed. Wrapping i32 addition is associative.
+        Map<Instruction, Value> partial = new HashMap<>();
         for (Instruction p : phis) {
             Instruction q = Instruction.phi(p.ty);
             q.addIncoming(peel ? lookup(peeled, p.incoming(b)) : p.incoming(guard), into);
             loop.append(q);
             heads.put(p, q);
+            if (k >= 4 && p != iv && p.ty == Ty.I32 && p.users.size() == 1
+                    && p.incoming(b) instanceof Instruction add && add.block == b
+                    && add.op == Op.ADD && add.op(0) == p
+                    && add.users.stream().noneMatch(u -> u != p && u.block == b)) {
+                partial.put(p, Const.i32(0));
+            }
         }
         Map<Value, Value> copy = null;
         for (int j = 0; j < k; j++) {
             Map<Value, Value> next = new HashMap<>();
-            for (Instruction p : phis) next.put(p, j == 0 ? heads.get(p) : lookup(copy, p.incoming(b)));
+            for (Instruction p : phis) {
+                Value carried = j == 0 ? heads.get(p) : lookup(copy, p.incoming(b));
+                // Use the sum from two steps ago, saving the other for the next step.
+                if (partial.containsKey(p)) {
+                    Value previous = partial.get(p);
+                    partial.put(p, carried);
+                    carried = previous;
+                }
+                next.put(p, carried);
+            }
             for (Instruction i : body) {
                 Instruction clone = i.copy();
                 for (int o = 0; o < clone.numOps(); o++) clone.setOperand(o, lookup(next, i.op(o)));
@@ -172,7 +195,13 @@ public final class Unroll {
             }
             copy = next;
         }
-        for (Instruction p : phis) heads.get(p).addIncoming(lookup(copy, p.incoming(b)), loop);
+        for (Instruction p : phis) {
+            Value update = p.incoming(b);
+            if (partial.containsKey(p)) {
+                copy.put(update, append(loop, Instruction.binary(Op.ADD, copy.get(update), partial.get(p))));
+            }
+            heads.get(p).addIncoming(lookup(copy, update), loop);
+        }
         loop.append(Instruction.condbr(test(loop, copy.get(step), pred, lim), loop, rest));
 
         // rest: the original exit test after the last copy.

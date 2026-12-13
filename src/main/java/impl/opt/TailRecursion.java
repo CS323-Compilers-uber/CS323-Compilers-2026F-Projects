@@ -62,6 +62,10 @@ public final class TailRecursion {
         }
         BasicBlock entry = f.entry();
         if (sites.isEmpty() || isSite(entry, sites)) return false;
+        // For a small branching recurrence, inlining the straight-line calls
+        // keeps the base tests together. An accumulator loop would split them.
+        if (accOp != null && sites.size() == 1 && f.instructionCount() <= 32 && f.blocks.stream()
+                .flatMap(b -> b.insts.stream()).filter(i -> isSelfCall(i, f)).count() == 2) return false;
 
         BasicBlock header = f.newBlock("tailrec");
         List<Instruction> moved = new ArrayList<>();

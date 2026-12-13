@@ -2,6 +2,7 @@ package impl.opt;
 
 import impl.ir.BasicBlock;
 import impl.ir.Const;
+import impl.ir.Function;
 import impl.ir.Global;
 import impl.ir.Instruction;
 import impl.ir.Instruction.Op;
@@ -9,9 +10,11 @@ import impl.ir.Module;
 import impl.ir.Ty;
 import impl.ir.Value;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -21,14 +24,15 @@ import java.util.regex.Pattern;
  * A zero-initialized global "[N x i32]" (or "[N x [M x i32]]", ...) whose
  * address is only used to reach elements (GEPs, and selects/phis of such
  * addresses) that are loaded or stored as i32, and whose every stored value
- * provably lies in [-128, 127], gets i8 elements: a load becomes "load i8"
- * plus sext, a store becomes trunc plus "store i8". Every element keeps its
+ * fits one common byte representation, gets i8 elements. For [0, 255] use
+ * zext so later passes see a non-negative value. For [-128, 127] use sext.
+ * A store becomes trunc plus "store i8". Every element keeps its
  * value, so the program computes the same results, while the array takes a
  * quarter of the memory: a sieve's 40 MB flag array becomes 10 MB and fits
  * in the last-level cache, which matters when the loops over it are bound by
  * cache misses.
  *
- * A stored value fits when it is a small constant, "x srem c" with |c| <= 128,
+ * A stored value fits a signed byte when it is a small constant, "x srem c" with |c| <= 128,
  * "x and c" with 0 <= c <= 127, a sext from i1/i8, a zext from i1, a value
  * loaded from the same array (by induction over the stores), or a select or
  * phi of fitting values.
@@ -44,15 +48,18 @@ public final class NarrowArrays {
 
     public static boolean run(Module m) {
         boolean changed = false;
+        Map<Function, Ranges> ranges = new HashMap<>();
         for (int k = 0; k < m.globals.size(); k++) {
             Global g = m.globals.get(k);
             if (!"zeroinitializer".equals(g.initializer) || !INT_ARRAY.matcher(g.typeText).matches()) continue;
             Set<Instruction> derived = derivedAddresses(g);
-            if (derived == null || !storesFit(g, derived)) continue;
+            if (derived == null) continue;
+            Op extension = extension(g, derived, ranges);
+            if (extension == null) continue;
             Global narrow = new Global(g.name, narrowType(g.typeText), g.initializer);
             g.replaceAllUsesWith(narrow);
             m.globals.set(k, narrow);
-            rewrite(narrow, derived);
+            rewrite(narrow, derived, extension);
             changed = true;
         }
         return changed;
@@ -105,15 +112,22 @@ public final class NarrowArrays {
         return v == g || v instanceof Instruction i && derived.contains(i);
     }
 
-    private static boolean storesFit(Global g, Set<Instruction> derived) {
+    // The extension is uniform for the whole array, including its initial zeros.
+    private static Op extension(Global g, Set<Instruction> derived, Map<Function, Ranges> ranges) {
+        boolean signed = true, unsigned = true;
         List<Value> addresses = new ArrayList<>(derived);
         addresses.add(g);
         for (Value p : addresses) {
             for (Instruction u : p.users) {
-                if (u.op == Op.STORE && !fits(u.op(0), g, derived, new HashSet<>())) return false;
+                if (u.op != Op.STORE) continue;
+                Ranges.Interval x = ranges.computeIfAbsent(u.block.parent, Ranges::of).at(u.op(0), u.block);
+                unsigned &= x != null && x.lo() >= 0 && x.hi() <= 255;
+                signed &= x != null && x.lo() >= -128 && x.hi() <= 127
+                        || fits(u.op(0), g, derived, new HashSet<>());
+                if (!signed && !unsigned) return null;
             }
         }
-        return true;
+        return unsigned ? Op.ZEXT : Op.SEXT;
     }
 
     /** Does v lie in [-128, 127] on every execution? */
@@ -147,7 +161,7 @@ public final class NarrowArrays {
         return typeText.replaceFirst("i32(\\]*)$", "i8$1");
     }
 
-    private static void rewrite(Global narrow, Set<Instruction> derived) {
+    private static void rewrite(Global narrow, Set<Instruction> derived, Op extension) {
         for (Instruction d : derived) {
             if (d.op == Op.GEP) d.typeText = narrowType(d.typeText);
         }
@@ -159,7 +173,7 @@ public final class NarrowArrays {
                 BasicBlock b = u.block;
                 if (u.op == Op.LOAD) {
                     Instruction load = Instruction.load(Ty.I8, p);
-                    Instruction ext = Instruction.cast(Op.SEXT, load, Ty.I32);
+                    Instruction ext = Instruction.cast(extension, load, Ty.I32);
                     b.insertBefore(u, load);
                     b.insertBefore(u, ext);
                     u.replaceAllUsesWith(ext);

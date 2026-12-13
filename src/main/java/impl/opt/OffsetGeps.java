@@ -66,6 +66,12 @@ public final class OffsetGeps {
         return changed;
     }
 
+    // Reuse the same proof before rewriting addresses. A nonzero step
+    // between two accesses to array elements makes their locations distinct.
+    static boolean separated(Value a, Value b) {
+        return a instanceof Instruction x && b instanceof Instruction y && step(x, y) != null;
+    }
+
     /** g = h + delta elements of type element, or null. */
     private record Step(String element, long delta) {}
 

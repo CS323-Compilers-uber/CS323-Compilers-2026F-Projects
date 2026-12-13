@@ -26,7 +26,8 @@ import java.util.Map;
  * stored to before, with no possibly-aliasing store or call in between,
  * reuses that value. The known contents flow into a child of the dominator
  * tree only when the child's single predecessor is its parent, so no other
- * path can have changed memory.
+ * path can have changed memory. Within a block the last store can also
+ * be removed if a full overwrite comes before any possible observation.
  */
 public final class Gvn {
     private final Function function;
@@ -103,10 +104,26 @@ public final class Gvn {
     }
 
     private void visit(BasicBlock b, Map<Value, Value> memory, List<List<Object>> added) {
+        Instruction lastStore = null;
         for (Instruction i : new ArrayList<>(b.insts)) {
             if (i.isPureValue()) {
                 List<Object> k = key(i);
                 Instruction existing = table.get(k);
+                // With a dominating division on the same SSA operands,
+                // x % d = x - (x / d) * d. Constants are handled later.
+                if (existing == null && i.op == Op.SREM && !(i.op(1) instanceof Const)) {
+                    List<Object> division = new ArrayList<>(k);
+                    division.set(0, Op.SDIV);
+                    Instruction q = table.get(division);
+                    if (q != null) {
+                        Instruction product = Instruction.binary(Op.MUL, q, i.op(1));
+                        existing = Instruction.binary(Op.SUB, i.op(0), product);
+                        b.insertBefore(i, product);
+                        b.insertBefore(i, existing);
+                        table.put(k, existing);
+                        added.add(k);
+                    }
+                }
                 if (existing != null) {
                     i.replaceAllUsesWith(existing);
                     i.erase();
@@ -122,12 +139,21 @@ public final class Gvn {
                     i.erase();
                     changed = true;
                 } else {
+                    if (lastStore != null && Alias.mayAlias(lastStore.op(1), i.op(0))) lastStore = null;
                     memory.put(i.op(0), i);
                 }
             } else if (i.op == Op.STORE) {
+                // A forwarded read uses the SSA value directly. An actual
+                // read of this location or a call would have cleared lastStore.
+                if (lastStore != null && lastStore.op(1) == i.op(1) && lastStore.op(0).ty == i.op(0).ty) {
+                    lastStore.erase();
+                    changed = true;
+                }
+                lastStore = i;
                 clobber(memory, i.op(1));
                 memory.put(i.op(1), i.op(0));
             } else if (i.op == Op.CALL) {
+                lastStore = null;
                 String name = i.callee.name;
                 if (name.startsWith("llvm.mem")) {
                     clobber(memory, i.op(0));

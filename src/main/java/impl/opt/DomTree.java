@@ -100,11 +100,6 @@ public final class DomTree {
         return children.get(b);
     }
 
-    /** a dominates b (every block dominates itself). */
-    public boolean dominates(BasicBlock a, BasicBlock b) {
-        return intersect(a, b) == a;
-    }
-
     /** Dominance frontier of every reachable block. */
     public Map<BasicBlock, Set<BasicBlock>> frontiers() {
         Map<BasicBlock, Set<BasicBlock>> df = new HashMap<>();

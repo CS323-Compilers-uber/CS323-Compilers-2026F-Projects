@@ -15,6 +15,7 @@ public final class Optimizer {
     public void run() {
         for (Function f : module.functions) {
             Cfg.removeUnreachable(f);
+            PromoteGlobals.run(f);
             Mem2Reg.run(f);
             Simplify.run(f);
             Cfg.simplify(f);
@@ -25,10 +26,6 @@ public final class Optimizer {
             ExpandMemOps.run(f);
             Simplify.run(f);
             Cfg.simplify(f);
-            if (PromoteGlobals.run(f)) {
-                Simplify.run(f);
-                Cfg.simplify(f);
-            }
             Gvn.run(f);
             Simplify.run(f);
             for (int round = 0; round < 4 && IfConvert.run(f); round++) {

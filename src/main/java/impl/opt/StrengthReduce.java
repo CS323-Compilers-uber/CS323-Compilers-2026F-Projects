@@ -77,7 +77,7 @@ public final class StrengthReduce {
     }
 
     /** Upper bound on the magnitude of an i32. */
-    private static long magnitude(Value v) {
+    static long magnitude(Value v) {
         if (v instanceof Const c) return Math.abs(c.value);
         if (v instanceof Instruction i) {
             if (i.op == Op.SREM && i.op(1) instanceof Const d && d.value != 0) return Math.abs(d.value) - 1;

@@ -14,8 +14,7 @@ import java.util.Set;
 /**
  * Dominator tree of the reachable blocks (Cooper, Harvey and Kennedy, "A
  * Simple, Fast Dominance Algorithm"): idom is refined over reverse postorder
- * until it no longer changes. Dominance queries use pre/post numbers of a
- * walk over the tree.
+ * until it no longer changes.
  */
 public final class DomTree {
     public final Function function;
@@ -24,15 +23,12 @@ public final class DomTree {
     private final Map<BasicBlock, Integer> order = new HashMap<>();
     private final Map<BasicBlock, BasicBlock> idom = new HashMap<>();
     private final Map<BasicBlock, List<BasicBlock>> children = new HashMap<>();
-    private final Map<BasicBlock, Integer> pre = new HashMap<>();
-    private final Map<BasicBlock, Integer> post = new HashMap<>();
 
     public DomTree(Function f) {
         function = f;
         preds = f.predecessors();
         computeReversePostorder(f.entry());
         computeIdom();
-        number();
     }
 
     private void computeReversePostorder(BasicBlock entry) {
@@ -96,39 +92,8 @@ public final class DomTree {
         return a;
     }
 
-    private void number() {
-        int counter = 0;
-        Deque<BasicBlock> blocks = new ArrayDeque<>();
-        Deque<Integer> next = new ArrayDeque<>();
-        BasicBlock root = rpo.get(0);
-        pre.put(root, counter++);
-        blocks.push(root);
-        next.push(0);
-        while (!blocks.isEmpty()) {
-            BasicBlock b = blocks.peek();
-            int k = next.pop();
-            List<BasicBlock> kids = children.get(b);
-            if (k < kids.size()) {
-                next.push(k + 1);
-                BasicBlock c = kids.get(k);
-                pre.put(c, counter++);
-                blocks.push(c);
-                next.push(0);
-            } else {
-                blocks.pop();
-                post.put(b, counter++);
-            }
-        }
-    }
-
     public boolean isReachable(BasicBlock b) {
         return order.containsKey(b);
-    }
-
-    /** Immediate dominator; null for the entry block. */
-    public BasicBlock idom(BasicBlock b) {
-        BasicBlock d = idom.get(b);
-        return d == b ? null : d;
     }
 
     public List<BasicBlock> children(BasicBlock b) {
@@ -137,7 +102,7 @@ public final class DomTree {
 
     /** a dominates b (every block dominates itself). */
     public boolean dominates(BasicBlock a, BasicBlock b) {
-        return pre.get(a) <= pre.get(b) && post.get(b) <= post.get(a);
+        return intersect(a, b) == a;
     }
 
     /** Dominance frontier of every reachable block. */

@@ -4,23 +4,12 @@ import impl.ir.Function;
 import impl.ir.Module;
 import impl.ir.Runtime;
 
-/**
- * The pass pipeline, run on the whole module before printing.
- *
- * Core pipeline (base + Group 1 + essential Group 2 + selected Group 3):
- * 1. SSA construction and local/CFG clean-up (Cfg, Mem2Reg, Simplify/Dce).
- * 2. Global scalar promotion in loops (PromoteGlobals) and GVN with redundant
- *    load elimination (Gvn).
- * 3. Counted-loop unrolling (Unroll) and strength reduction (StrengthReduce).
- * 4. clang -O0 lowering: offset GEPs (OffsetGeps) and phi demotion (DemotePhis).
- */
+/** Build SSA first. Unroll before lowering divisions so the loop stays small. */
 public final class Optimizer {
     private final Module module;
-    private final Runtime runtime;
 
     public Optimizer(Module module, Runtime runtime) {
         this.module = module;
-        this.runtime = runtime;
     }
 
     public void run() {
@@ -30,30 +19,38 @@ public final class Optimizer {
             Simplify.run(f);
             Cfg.simplify(f);
             Simplify.run(f);
+        }
+        NarrowArrays.run(module);
+        for (Function f : module.functions) {
+            ExpandMemOps.run(f);
+            Simplify.run(f);
+            Cfg.simplify(f);
             if (PromoteGlobals.run(f)) {
                 Simplify.run(f);
                 Cfg.simplify(f);
             }
             Gvn.run(f);
             Simplify.run(f);
+            for (int round = 0; round < 4 && IfConvert.run(f); round++) {
+                Simplify.run(f);
+                Cfg.simplify(f);
+                Gvn.run(f);
+                Simplify.run(f);
+            }
             StrengthReduce.run(f, false);
-            Simplify.run(f);
-            Gvn.run(f);
-            Simplify.run(f);
+            cleanValues(f);
             Cfg.simplify(f);
-            if (Unroll.run(f)) {
-                Simplify.run(f);
-                Gvn.run(f);
-                Simplify.run(f);
-            }
-            if (StrengthReduce.run(f)) {
-                Simplify.run(f);
-                Gvn.run(f);
-                Simplify.run(f);
-            }
+            if (Unroll.run(f)) cleanValues(f);
+            if (StrengthReduce.run(f)) cleanValues(f);
             OffsetGeps.run(f);
-            StrengthReduce.multiplies(f);
-            DemotePhis.run(f);
+            PointerIv.run(f);
+            Mem2Reg.lowerPhis(f);
         }
+    }
+
+    private static void cleanValues(Function f) {
+        Simplify.run(f);
+        Gvn.run(f);
+        Simplify.run(f);
     }
 }

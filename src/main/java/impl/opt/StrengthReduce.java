@@ -35,11 +35,14 @@ public final class StrengthReduce {
         return run(f, true);
     }
 
-    /** Without divisions, sdiv/srem by constants are left for a later run (see RangeFold.run). */
+    /** Without divisions, sdiv/srem by constants are left for a later run. */
     public static boolean run(Function f, boolean divisions) {
         boolean changed = false;
         for (BasicBlock b : f.blocks) {
-            for (Instruction i : new ArrayList<>(b.insts)) {
+            // Work backwards so the users still see the bounds of a preceding remainder.
+            var instructions = new ArrayList<>(b.insts);
+            java.util.Collections.reverse(instructions);
+            for (Instruction i : instructions) {
                 if (i.block == null) continue;
                 Value r = rewrite(i, divisions);
                 if (r != null) {
@@ -47,29 +50,6 @@ public final class StrengthReduce {
                     i.erase();
                     changed = true;
                 }
-            }
-        }
-        return changed;
-    }
-
-    /**
-     * x * (2^k + 1) -> (x << k) + x and x * (2^k - 1) -> (x << k) - x: two
-     * one-cycle operations instead of a three-cycle multiply, which runs on
-     * a single port. Run after RangeFold and ModFold, which read linear forms
-     * from the multiplies.
-     */
-    public static boolean multiplies(Function f) {
-        boolean changed = false;
-        for (BasicBlock b : f.blocks) {
-            for (Instruction i : new ArrayList<>(b.insts)) {
-                if (i.op != Op.MUL || i.ty != Ty.I32 || !(i.op(1) instanceof Const c) || c.value < 3) continue;
-                Op op = Long.bitCount(c.value - 1) == 1 ? Op.ADD : Long.bitCount(c.value + 1) == 1 ? Op.SUB : null;
-                if (op == null) continue;
-                long k = Long.numberOfTrailingZeros(op == Op.ADD ? c.value - 1 : c.value + 1);
-                Value shifted = bin(i, Op.SHL, i.op(0), Const.i32(k));
-                i.replaceAllUsesWith(bin(i, op, shifted, i.op(0)));
-                i.erase();
-                changed = true;
             }
         }
         return changed;
@@ -96,24 +76,29 @@ public final class StrengthReduce {
         return emit(at, Instruction.binary(op, a, b));
     }
 
-    private static Value divide(Instruction at, Value x, long d, boolean remainder) {
-        return divide(at, x, d, remainder, false);
+    /** Upper bound on the magnitude of an i32. */
+    private static long magnitude(Value v) {
+        if (v instanceof Const c) return Math.abs(c.value);
+        if (v instanceof Instruction i) {
+            if (i.op == Op.SREM && i.op(1) instanceof Const d && d.value != 0) return Math.abs(d.value) - 1;
+            if (i.op == Op.SEXT && i.op(0).ty == Ty.I8) return 128;
+        }
+        return 1L << 31;
     }
 
-    /**
-     * With nonNegative (x >= 0 is known, see RangeFold) the sign corrections
-     * are left out: q = x >>s k, x % 2^k = x & (2^k - 1), and the magic
-     * quotient needs no + 1.
-     */
-    static Value divide(Instruction at, Value x, long d, boolean remainder, boolean nonNegative) {
+    private static Value divide(Instruction at, Value x, long d, boolean remainder) {
         if (d == 0 || d == Integer.MIN_VALUE || d == 1 || d == -1) return null;
         long abs = Math.abs(d);
+        // In (-2d, 2d), one subtraction or addition gives the signed remainder.
+        if (remainder && x instanceof Instruction a && (a.op == Op.ADD || a.op == Op.SUB)
+                && magnitude(a.op(0)) + magnitude(a.op(1)) < 2 * abs) {
+            Value high = emit(at, Instruction.icmp("sge", x, Const.i32(abs)));
+            Value low = emit(at, Instruction.icmp("sle", x, Const.i32(-abs)));
+            Value up = emit(at, Instruction.select(low, bin(at, Op.ADD, x, Const.i32(abs)), x));
+            return emit(at, Instruction.select(high, bin(at, Op.SUB, x, Const.i32(abs)), up));
+        }
         Value q;
-        if (Long.bitCount(abs) == 1 && nonNegative) {
-            int k = Long.numberOfTrailingZeros(abs);
-            if (remainder) return bin(at, Op.AND, x, Const.i32(abs - 1));
-            q = bin(at, Op.ASHR, x, Const.i32(k));
-        } else if (Long.bitCount(abs) == 1) {
+        if (Long.bitCount(abs) == 1) {
             int k = Long.numberOfTrailingZeros(abs);
             Value sign = bin(at, Op.ASHR, x, Const.i32(31));
             Value bias = bin(at, Op.LSHR, sign, Const.i32(32 - k));
@@ -127,51 +112,36 @@ public final class StrengthReduce {
         } else {
             int s = 32 + 63 - Long.numberOfLeadingZeros(abs);
             long magic = (1L << s) / abs + 1;
-            Value wide = emit(at, Instruction.cast(Op.SEXT, x, Ty.I64));
-            Value product = bin(at, Op.MUL, wide, Const.of(Ty.I64, magic));
+            // If x = a*c + b fits in i32, fold c into the magic multiplier.
+            // The two products are independent, and their sum equals x*M in i64.
+            Value product;
+            if (x instanceof Instruction add && add.op == Op.ADD
+                    && add.op(0) instanceof Instruction mul && mul.op == Op.MUL
+                    && mul.op(1) instanceof Const c
+                    && magnitude(mul.op(0)) * Math.abs(c.value) + magnitude(add.op(1)) <= Integer.MAX_VALUE) {
+                Value left = scaled(at, mul.op(0), c.value * magic);
+                product = bin(at, Op.ADD, left, scaled(at, add.op(1), magic));
+            } else {
+                product = scaled(at, x, magic);
+            }
             Value shifted = bin(at, Op.ASHR, product, Const.of(Ty.I64, s));
             Value low = emit(at, Instruction.cast(Op.TRUNC, shifted, Ty.I32));
-            if (nonNegative) {
-                q = low;
-            } else {
-                Value sign = bin(at, Op.ASHR, x, Const.i32(31));
-                q = bin(at, Op.SUB, low, sign);
+            Value sign = bin(at, Op.ASHR, x, Const.i32(31));
+            if (remainder) {
+                // x - (low - sign) * |d|. The sign correction can run in
+                // parallel with the multiply, even for a negative dividend.
+                Value correction = bin(at, Op.AND, sign, Const.i32(-abs));
+                Value adjusted = bin(at, Op.ADD, x, correction);
+                return bin(at, Op.SUB, adjusted, bin(at, Op.MUL, low, Const.i32(abs)));
             }
-        }
-        if (remainder) {
-            Value back = bin(at, Op.MUL, q, Const.i32(abs));
-            return bin(at, Op.SUB, x, back);
+            q = bin(at, Op.SUB, low, sign);
         }
         return d < 0 ? bin(at, Op.SUB, Const.i32(0), q) : q;
     }
 
-    /**
-     * Division by a constant d (|d| not a power of two) of x = c * a + b,
-     * where the caller has shown that c * a + b does not wrap in i32. The
-     * magic product x * M is computed as a * (c * M) + b * M: modulo 2^64
-     * this equals x * M, which fits in i64, so the i64 arithmetic gives it
-     * exactly even if a partial product wraps. The path from a then has one
-     * multiply instead of the multiply by c, the add, and the multiply by M.
-     */
-    static Value divideLinear(Instruction at, Value x, Value a, long c, Value b, long d, boolean remainder,
-            boolean nonNegative) {
-        long abs = Math.abs(d);
-        if (d == Integer.MIN_VALUE || abs <= 1 || Long.bitCount(abs) == 1) return null;
-        int s = 32 + 63 - Long.numberOfLeadingZeros(abs);
-        long magic = (1L << s) / abs + 1;
-        Value wa = emit(at, Instruction.cast(Op.SEXT, a, Ty.I64));
-        Value product = bin(at, Op.MUL, wa, Const.of(Ty.I64, c * magic));
-        if (!(b instanceof Const k)) {
-            Value wb = emit(at, Instruction.cast(Op.SEXT, b, Ty.I64));
-            product = bin(at, Op.ADD, product, bin(at, Op.MUL, wb, Const.of(Ty.I64, magic)));
-        } else if (k.value != 0) {
-            product = bin(at, Op.ADD, product, Const.of(Ty.I64, k.value * magic));
-        }
-        Value shifted = bin(at, Op.ASHR, product, Const.of(Ty.I64, s));
-        Value q = emit(at, Instruction.cast(Op.TRUNC, shifted, Ty.I32));
-        if (!nonNegative) q = bin(at, Op.SUB, q, bin(at, Op.ASHR, x, Const.i32(31)));
-        if (remainder) return bin(at, Op.SUB, x, bin(at, Op.MUL, q, Const.i32(abs)));
-        return d < 0 ? bin(at, Op.SUB, Const.i32(0), q) : q;
+    private static Value scaled(Instruction at, Value x, long factor) {
+        Value wide = emit(at, Instruction.cast(Op.SEXT, x, Ty.I64));
+        return bin(at, Op.MUL, wide, Const.of(Ty.I64, factor));
     }
 
     private static Value pow(Instruction at) {

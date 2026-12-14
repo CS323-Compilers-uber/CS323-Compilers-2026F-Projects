@@ -33,13 +33,6 @@ import java.util.Map;
  * B stays as the loop for the remaining iterations. Since i moves
  * monotonically, the i64 test admits exactly the k iterations the original
  * would run, and none of them wraps.
- *
- * Peeling: when a phi of B starts from an arbitrary value but is carried by
- * a remainder by a constant (x = (x * c + y) % d), one copy of the body
- * runs between guard and U (the guard then admits k + 1 iterations,
- * lim = n - k*s). U's phis then only ever hold remainders, so range
- * analysis bounds every step of U, not only the steps after the first
- * (see RangeFold: conditional subtraction, folded magic multiplier).
  */
 public final class Unroll {
     private static final int SIXTEEN = 12;
@@ -105,25 +98,15 @@ public final class Unroll {
         if (k == 0) return false;
         // A call already amortizes the loop branch. Avoid growing call sites further.
         if (k > 4 && body.stream().anyMatch(i -> i.op == Op.CALL)) k = 4;
-        boolean peel = false;
-        for (Instruction p : phis) {
-            peel |= p.incoming(b) instanceof Instruction r && r.block == b && r.op == Op.SREM
-                    && r.op(1) instanceof Const && !(p.incoming(pre) instanceof Const);
-        }
-        int span = peel ? k : k - 1;
+        int span = k - 1;
 
         BasicBlock guard = f.newBlock(b.name + ".unroll.guard");
         BasicBlock loop = f.newBlock(b.name + ".unroll");
         BasicBlock rest = f.newBlock(b.name + ".unroll.rest");
-        BasicBlock first = peel ? f.newBlock(b.name + ".unroll.peel") : null;
-        int at = f.blocks.indexOf(b);
-        f.blocks.addAll(at, peel ? List.of(guard, first, loop, rest) : List.of(guard, loop, rest));
+        f.blocks.addAll(f.blocks.indexOf(b), List.of(guard, loop, rest));
 
         // pre -> guard -> (loop | B)
-        List<BasicBlock> targets = pre.terminator().targets;
-        for (int t = 0; t < targets.size(); t++) {
-            if (targets.get(t) == b) targets.set(t, guard);
-        }
+        pre.terminator().targets.replaceAll(t -> t == b ? guard : t);
         b.replacePhiIncomingBlock(pre, guard);
         Value distance;
         if (s instanceof Const c) {
@@ -140,22 +123,7 @@ public final class Unroll {
             Instruction direction = append(guard, Instruction.icmp(up ? "sgt" : "slt", s, Const.i32(0)));
             enter = append(guard, Instruction.binary(Op.AND, direction, enter));
         }
-        guard.append(Instruction.condbr(enter, peel ? first : loop, b));
-
-        // first (when peeling): one copy of the body; the guard has admitted it.
-        BasicBlock into = guard;
-        Map<Value, Value> peeled = new HashMap<>();
-        if (peel) {
-            for (Instruction p : phis) peeled.put(p, p.incoming(guard));
-            for (Instruction i : body) {
-                Instruction clone = i.copy();
-                for (int o = 0; o < clone.numOps(); o++) clone.setOperand(o, lookup(peeled, i.op(o)));
-                first.append(clone);
-                peeled.put(i, clone);
-            }
-            first.append(Instruction.br(loop));
-            into = first;
-        }
+        guard.append(Instruction.condbr(enter, loop, b));
 
         // loop: phis, then k copies of the body.
         Map<Instruction, Instruction> heads = new HashMap<>();
@@ -164,7 +132,7 @@ public final class Unroll {
         Map<Instruction, Value> partial = new HashMap<>();
         for (Instruction p : phis) {
             Instruction q = Instruction.phi(p.ty);
-            q.addIncoming(peel ? lookup(peeled, p.incoming(b)) : p.incoming(guard), into);
+            q.addIncoming(p.incoming(guard), guard);
             loop.append(q);
             heads.put(p, q);
             if (k >= 4 && p != iv && p.ty == Ty.I32 && p.users.size() == 1
@@ -180,11 +148,7 @@ public final class Unroll {
             for (Instruction p : phis) {
                 Value carried = j == 0 ? heads.get(p) : lookup(copy, p.incoming(b));
                 // Use the sum from two steps ago, saving the other for the next step.
-                if (partial.containsKey(p)) {
-                    Value previous = partial.get(p);
-                    partial.put(p, carried);
-                    carried = previous;
-                }
+                if (partial.containsKey(p)) carried = partial.put(p, carried);
                 next.put(p, carried);
             }
             for (Instruction i : body) {

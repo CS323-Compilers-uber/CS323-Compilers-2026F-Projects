@@ -113,7 +113,7 @@ public final class PromoteGlobals {
             }
         }
         uses.keySet().removeAll(rejected);
-        // Worth it only if the loop writes the global (a read-only one is hoisted by Licm).
+        // Worth it only if the loop writes the global.
         uses.values().removeIf(list -> list.stream().noneMatch(i -> i.op == Op.STORE));
         return uses;
     }
@@ -134,10 +134,7 @@ public final class PromoteGlobals {
         BasicBlock e = f.newBlock(from.name + ".to." + to.name);
         e.append(Instruction.br(to));
         f.blocks.add(f.blocks.indexOf(to), e);
-        List<BasicBlock> targets = from.terminator().targets;
-        for (int k = 0; k < targets.size(); k++) {
-            if (targets.get(k) == to) targets.set(k, e);
-        }
+        from.terminator().targets.replaceAll(t -> t == to ? e : t);
         to.replacePhiIncomingBlock(from, e);
         return e;
     }

@@ -26,18 +26,14 @@ import java.util.Set;
 public final class Cfg {
     private Cfg() {}
 
-    public static boolean simplify(Function f) {
-        boolean any = false;
+    public static void simplify(Function f) {
         boolean changed = true;
         while (changed) {
             changed = foldBranches(f);
-            changed |= threadBranches(f);
             changed |= removeUnreachable(f);
             changed |= mergeBlocks(f);
             changed |= bypassEmptyBlocks(f);
-            any |= changed;
         }
-        return any;
     }
 
     /** Replaces the terminator of b by a jump to target; phis of dropped successors lose b's entry. */
@@ -82,10 +78,7 @@ public final class Cfg {
             }
         }
         if (reachable.size() == f.blocks.size()) return false;
-        List<BasicBlock> dead = new ArrayList<>();
-        for (BasicBlock b : f.blocks) {
-            if (!reachable.contains(b)) dead.add(b);
-        }
+        List<BasicBlock> dead = f.blocks.stream().filter(b -> !reachable.contains(b)).toList();
         for (BasicBlock b : dead) {
             for (BasicBlock s : b.successors()) {
                 if (reachable.contains(s)) {
@@ -94,71 +87,10 @@ public final class Cfg {
                     }
                 }
             }
-        }
-        for (BasicBlock b : dead) {
             for (Instruction i : b.insts) i.dropOperands();
-        }
-        for (BasicBlock b : dead) {
-            for (Instruction i : b.insts) {
-                // A value of dead code can only be used by dead code.
-                i.users.clear();
-            }
-            b.insts.clear();
         }
         f.blocks.removeAll(dead);
         return true;
-    }
-
-    /**
-     * Jump threading for the join block of && and ||: a block X holding only
-     * "c = phi [..]" and "br c, T, F". A predecessor that brings a constant
-     * goes straight to T or F; a predecessor that jumps to X with a value v
-     * branches on v itself. X disappears once no predecessor is left, so a
-     * chain of && in a condition becomes a chain of direct branches.
-     */
-    static boolean threadBranches(Function f) {
-        boolean changed = false;
-        Map<BasicBlock, List<BasicBlock>> preds = f.predecessors();
-        for (BasicBlock x : new ArrayList<>(f.blocks)) {
-            if (x == f.entry() || x.insts.size() != 2 || !preds.containsKey(x)) continue;
-            Instruction phi = x.insts.get(0);
-            Instruction term = x.insts.get(1);
-            if (phi.op != Op.PHI || term.op != Op.CONDBR || term.op(0) != phi || phi.users.size() != 1) continue;
-            BasicBlock ifTrue = term.targets.get(0);
-            BasicBlock ifFalse = term.targets.get(1);
-            if (ifTrue == x || ifFalse == x || ifTrue == ifFalse) continue;
-            boolean threaded = false;
-            for (BasicBlock p : new ArrayList<>(new java.util.LinkedHashSet<>(preds.get(x)))) {
-                Instruction pt = p.terminator();
-                if (java.util.Collections.frequency(pt.targets, x) != 1) continue;
-                impl.ir.Value v = phi.incoming(p);
-                if (v instanceof Const c) {
-                    BasicBlock target = c.value != 0 ? ifTrue : ifFalse;
-                    if (preds.get(target).contains(p)) continue;
-                    pt.targets.set(pt.targets.indexOf(x), target);
-                    copyPhiEntries(target, x, p);
-                } else if (pt.op == Op.BR) {
-                    pt.erase();
-                    p.append(Instruction.condbr(v, ifTrue, ifFalse));
-                    copyPhiEntries(ifTrue, x, p);
-                    copyPhiEntries(ifFalse, x, p);
-                } else {
-                    continue;
-                }
-                phi.removeIncoming(p);
-                threaded = true;
-            }
-            if (threaded) {
-                changed = true;
-                preds = f.predecessors();
-            }
-        }
-        return changed;
-    }
-
-    /** The new edge p -> target carries the same phi values as the edge x -> target. */
-    private static void copyPhiEntries(BasicBlock target, BasicBlock x, BasicBlock p) {
-        for (Instruction phi : target.phis()) phi.addIncoming(phi.incoming(x), p);
     }
 
     static boolean mergeBlocks(Function f) {
@@ -214,10 +146,7 @@ public final class Cfg {
                 phi.removeIncoming(b);
             }
             for (BasicBlock p : ps) {
-                List<BasicBlock> ts = p.terminator().targets;
-                for (int k = 0; k < ts.size(); k++) {
-                    if (ts.get(k) == b) ts.set(k, target);
-                }
+                p.terminator().targets.replaceAll(t -> t == b ? target : t);
             }
             term.erase();
             f.blocks.remove(b);

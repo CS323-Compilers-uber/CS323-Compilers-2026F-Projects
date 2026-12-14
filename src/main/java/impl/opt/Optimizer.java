@@ -21,6 +21,7 @@ public final class Optimizer {
             Cfg.simplify(f);
             Simplify.run(f);
         }
+        Inliner.run(module);
         NarrowArrays.run(module);
         for (Function f : module.functions) {
             ExpandMemOps.run(f);
@@ -34,6 +35,7 @@ public final class Optimizer {
                 Gvn.run(f);
                 Simplify.run(f);
             }
+            Bounds.run(f);
             StrengthReduce.run(f, false);
             cleanValues(f);
             Cfg.simplify(f);

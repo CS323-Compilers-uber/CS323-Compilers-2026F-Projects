@@ -82,6 +82,7 @@ public final class StrengthReduce {
         if (v instanceof Instruction i) {
             if (i.op == Op.SREM && i.op(1) instanceof Const d && d.value != 0) return Math.abs(d.value) - 1;
             if (i.op == Op.SEXT && i.op(0).ty == Ty.I8) return 128;
+            if (i.op == Op.ZEXT && i.op(0).ty == Ty.I8) return 255;
         }
         return 1L << 31;
     }

@@ -80,6 +80,7 @@ public final class Gvn {
     }
 
     private void visit(BasicBlock b, Map<Value, Value> memory, List<List<Object>> added) {
+        Instruction lastStore = null;
         for (Instruction i : new ArrayList<>(b.insts)) {
             if (i.isPureValue()) {
                 List<Object> k = key(i);
@@ -97,12 +98,19 @@ public final class Gvn {
                     i.replaceAllUsesWith(known);
                     i.erase();
                 } else {
+                    if (lastStore != null && Alias.mayAlias(lastStore.op(1), i.op(0))) lastStore = null;
                     memory.put(i.op(0), i);
                 }
             } else if (i.op == Op.STORE) {
+                // A real read that may overlap, or any call, ends this opportunity.
+                if (lastStore != null && lastStore.op(1) == i.op(1) && lastStore.op(0).ty == i.op(0).ty) {
+                    lastStore.erase();
+                }
+                lastStore = i;
                 clobber(memory, i.op(1));
                 memory.put(i.op(1), i.op(0));
             } else if (i.op == Op.CALL) {
+                lastStore = null;
                 String name = i.callee.name;
                 if (name.startsWith("llvm.mem")) {
                     clobber(memory, i.op(0));

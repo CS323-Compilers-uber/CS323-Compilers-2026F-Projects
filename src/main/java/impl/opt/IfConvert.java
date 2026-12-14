@@ -183,8 +183,13 @@ public final class IfConvert {
                 if (Long.bitCount(n) == 1) {
                     Value index = insert(a, term, Instruction.binary(Op.AND, g.op(2), Const.i32(n - 1)));
                     i.setOperand(0, insert(a, term, Instruction.gep(g.typeText, g.op(0), List.of(g.op(1), index))));
-                } else {
+                } else if (paired == null) {
                     Instruction p = onTrue ? Instruction.select(c, g, g.op(0)) : Instruction.select(c, g.op(0), g);
+                    i.setOperand(0, insert(a, term, p));
+                } else {
+                    // An in-bounds address is safe even on the skipped arm.
+                    Value valid = insert(a, term, Instruction.icmp("ult", g.op(2), Const.i32(n)));
+                    Instruction p = Instruction.select(valid, g, g.op(0));
                     i.setOperand(0, insert(a, term, p));
                 }
             }

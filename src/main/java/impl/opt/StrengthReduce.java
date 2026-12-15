@@ -31,10 +31,6 @@ public final class StrengthReduce {
 
     private StrengthReduce() {}
 
-    public static boolean run(Function f) {
-        return run(f, true);
-    }
-
     /** Share quotients and exploit bounds before unrolling. Lower other divisions afterwards. */
     public static boolean run(Function f, boolean divisions) {
         boolean changed = false;
@@ -83,7 +79,7 @@ public final class StrengthReduce {
             return divide(i, i.op(0), c.value, i.op == Op.SREM);
         }
         if (i.op == Op.MUL && i.op(1) instanceof Const c && c.value > 1 && Long.bitCount(c.value) == 1) {
-            return emit(i, Instruction.binary(Op.SHL, i.op(0), Const.i32(Long.numberOfTrailingZeros(c.value))));
+            return bin(i, Op.SHL, i.op(0), Const.i32(Long.numberOfTrailingZeros(c.value)));
         }
         if (i.op == Op.CALL && i.callee.name.equals("__spl_pow")) return pow(i);
         return null;
@@ -103,6 +99,8 @@ public final class StrengthReduce {
         if (v instanceof Const c) return Math.abs(c.value);
         if (v instanceof Instruction i) {
             if (i.op == Op.SREM && i.op(1) instanceof Const d && d.value != 0) return Math.abs(d.value) - 1;
+            if (i.op == Op.SELECT && i.op(1) instanceof Instruction a && a.op == Op.SREM
+                    && i.op(2) instanceof Instruction b && b.op == Op.SREM) return Math.max(magnitude(a), magnitude(b));
             if (i.op == Op.SEXT && i.op(0).ty == Ty.I8) return 128;
             if (i.op == Op.ZEXT && i.op(0).ty == Ty.I8) return 255;
         }
@@ -112,13 +110,17 @@ public final class StrengthReduce {
     private static Value divide(Instruction at, Value x, long d, boolean remainder) {
         if (d == 0 || d == Integer.MIN_VALUE || d == 1 || d == -1) return null;
         long abs = Math.abs(d);
-        // In (-2d, 2d), one subtraction or addition gives the signed remainder.
-        if (remainder && x instanceof Instruction a && (a.op == Op.ADD || a.op == Op.SUB)
+        // For m = |d| and |v| < 2m, reduce either v or v+m. With the bias,
+        // any negative v needs +m. Without it only v <= -m does.
+        boolean biasedSum = x instanceof Instruction add && add.op == Op.ADD && Simplify.isConst(add.op(1), abs)
+                && 3 * abs <= Integer.MAX_VALUE && add.op(0) instanceof Instruction a && (a.op == Op.ADD || a.op == Op.SUB);
+        Value v = biasedSum ? ((Instruction) x).op(0) : x;
+        if (remainder && v instanceof Instruction a && (a.op == Op.ADD || a.op == Op.SUB)
                 && magnitude(a.op(0)) + magnitude(a.op(1)) < 2 * abs) {
-            Value high = emit(at, Instruction.icmp("sge", x, Const.i32(abs)));
-            Value low = emit(at, Instruction.icmp("sle", x, Const.i32(-abs)));
-            Value up = emit(at, Instruction.select(low, bin(at, Op.ADD, x, Const.i32(abs)), x));
-            return emit(at, Instruction.select(high, bin(at, Op.SUB, x, Const.i32(abs)), up));
+            Value high = emit(at, Instruction.icmp("sge", v, Const.i32(abs)));
+            Value low = emit(at, Instruction.icmp("sle", v, Const.i32(biasedSum ? -1 : -abs)));
+            Value up = emit(at, Instruction.select(low, bin(at, Op.ADD, v, Const.i32(abs)), v));
+            return emit(at, Instruction.select(high, bin(at, Op.SUB, v, Const.i32(abs)), up));
         }
         Value q;
         if (Long.bitCount(abs) == 1) {

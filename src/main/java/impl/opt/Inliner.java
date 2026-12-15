@@ -7,7 +7,7 @@ import impl.ir.Instruction.Op;
 import impl.ir.Module;
 import impl.ir.Ty;
 import impl.ir.Value;
-import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -32,12 +32,33 @@ public final class Inliner {
             // Do not multiply local array space in a recursive frame.
             if (f.name.equals("main0") || f.params.size() > 2
                     || f.entry().insts.stream().anyMatch(i -> i.op == Op.ALLOCA)) continue;
-            // Two rounds cover four levels. Limit branching and frame size.
-            for (int round = 0; round < 2 && f.instructionCount() <= 120; round++) {
+            // Allow a third doubling only when there is one recursive site.
+            for (int round = 0; round < 3 && f.instructionCount() <= 120; round++) {
                 List<Instruction> sites = calls(f).stream().filter(i -> i.callee == f).toList();
-                if (sites.isEmpty() || sites.size() > 4) break;
+                if (sites.isEmpty() || sites.size() > 4 || (round == 2 && sites.size() > 1)) break;
                 List<List<BasicBlock>> bodies = sites.stream().map(site -> copy(f, site)).toList();
                 for (int k = 0; k < sites.size(); k++) inline(f, sites.get(k), bodies.get(k));
+            }
+            // Branching recursion: check the base case before the next call.
+            List<Instruction> pending = calls(f).stream().filter(i -> i.callee == f).toList();
+            BasicBlock entry = f.entry();
+            if (f.params.size() != 1 || f.retTy != Ty.I32 || pending.size() < 2 || pending.size() > 16
+                    || entry.insts.size() != 2
+                    || entry.insts.get(0).op != Op.ICMP || entry.terminator().op != Op.CONDBR
+                    || entry.terminator().op(0) != entry.insts.get(0)) continue;
+            BasicBlock base = entry.successors().get(0);
+            if (base.insts.size() != 1 || base.terminator().op != Op.RET) continue;
+            for (Instruction call : pending) {
+                BasicBlock check = f.newBlock("test"), leaf = f.newBlock("base"), recurse = f.newBlock("recur");
+                Instruction cmp = entry.insts.get(0).copy(), ret = base.terminator().copy(), next = call.copy();
+                cmp.replaceOperand(f.params.get(0), call.op(0));
+                ret.replaceOperand(f.params.get(0), call.op(0));
+                check.append(cmp);
+                check.append(Instruction.condbr(cmp, leaf, recurse));
+                leaf.append(ret);
+                recurse.append(next);
+                recurse.append(Instruction.ret(next));
+                inline(f, call, List.of(check, leaf, recurse));
             }
         }
     }
@@ -51,41 +72,39 @@ public final class Inliner {
     private static List<BasicBlock> copy(Function caller, Instruction call) {
         Function g = call.callee;
         Map<Value, Value> values = new HashMap<>();
-        Map<BasicBlock, BasicBlock> blocks = new HashMap<>();
-        List<BasicBlock> body = new ArrayList<>();
+        Map<BasicBlock, BasicBlock> blocks = new LinkedHashMap<>();
         for (int k = 0; k < g.params.size(); k++) values.put(g.params.get(k), call.op(k));
         for (BasicBlock b : g.blocks) {
             BasicBlock c = caller.newBlock(g.name + "." + b.name);
             blocks.put(b, c);
-            body.add(c);
             for (Instruction i : b.insts) {
                 Instruction clone = i.copy();
                 values.put(i, clone);
-                c.append(clone);
+                // Only the fixed slot moves. Initialization stays at the call site.
+                if (i.op == Op.ALLOCA) caller.entry().insert(0, clone);
+                else c.append(clone);
             }
         }
-        for (BasicBlock b : body) {
+        for (BasicBlock b : blocks.values()) {
             for (Instruction i : b.insts) {
-                for (int k = 0; k < i.numOps(); k++) {
-                    Value v = values.get(i.op(k));
-                    if (v != null) i.setOperand(k, v);
-                }
+                for (int k = 0; k < i.numOps(); k++) i.setOperand(k, values.getOrDefault(i.op(k), i.op(k)));
                 i.targets.replaceAll(blocks::get);
             }
         }
-        return body;
+        return List.copyOf(blocks.values());
     }
 
     /** Split at the call. Each return jumps to rest and supplies its result. */
     private static void inline(Function f, Instruction call, List<BasicBlock> body) {
         BasicBlock site = call.block;
+        int pos = f.blocks.indexOf(site) + 1;
+        f.blocks.addAll(pos, body);
         // For return self(...), the copy can return directly to the caller.
         if (call.callee == f && call.ty != Ty.VOID && site.insts.indexOf(call) == site.insts.size() - 2
                 && site.terminator().op == Op.RET && site.terminator().op(0) == call) {
             site.terminator().erase();
             call.erase();
             site.append(Instruction.br(body.get(0)));
-            f.blocks.addAll(f.blocks.indexOf(site) + 1, body);
             return;
         }
         BasicBlock rest = f.newBlock("cont");
@@ -96,12 +115,6 @@ public final class Inliner {
 
         Instruction result = call.ty == Ty.VOID ? null : Instruction.phi(call.ty);
         for (BasicBlock b : body) {
-            // Fixed-size slots live in the caller frame. Initialization stays in the body.
-            for (Instruction i : new ArrayList<>(b.insts)) {
-                if (i.op != Op.ALLOCA) continue;
-                b.insts.remove(i);
-                f.entry().insert(0, i);
-            }
             Instruction ret = b.terminator();
             if (ret.op != Op.RET) continue;
             if (result != null) result.addIncoming(ret.op(0), b);
@@ -114,8 +127,6 @@ public final class Inliner {
         }
         call.erase();
         site.append(Instruction.br(body.get(0)));
-        int pos = f.blocks.indexOf(site) + 1;
-        f.blocks.addAll(pos, body);
         f.blocks.add(pos + body.size(), rest);
     }
 }

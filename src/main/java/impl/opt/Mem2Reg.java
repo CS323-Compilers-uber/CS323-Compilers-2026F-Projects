@@ -42,10 +42,8 @@ public final class Mem2Reg {
     }
 
     public static boolean run(Function f) {
-        List<Instruction> allocas = new ArrayList<>();
-        for (Instruction i : f.entry().insts) {
-            if (i.op == Op.ALLOCA && isPromotable(i)) allocas.add(i);
-        }
+        List<Instruction> allocas = f.entry().insts.stream()
+                .filter(i -> i.op == Op.ALLOCA && isPromotable(i)).toList();
         if (allocas.isEmpty()) return false;
         new Mem2Reg(f, allocas).promote(allocas);
         return true;
@@ -121,9 +119,16 @@ public final class Mem2Reg {
     }
 
     /** At -O0, lower a single phi to avoid edge copies without adding many slots.
-     * Each incoming edge overwrites the slot before the block reads it.
+     * Each incoming edge overwrites the slot before its next read.
      * Outside self-loops, skip joins where every store would be speculative. */
     static void lowerPhis(Function f) {
+        // With only forward edges the private slot cannot be overwritten before a later use.
+        Set<BasicBlock> seen = new HashSet<>();
+        boolean forward = true;
+        for (BasicBlock b : f.blocks) {
+            seen.add(b);
+            if (b.successors().stream().anyMatch(seen::contains)) forward = false;
+        }
         for (BasicBlock b : f.blocks) {
             if (b.firstNonPhi() != 1) continue;
             Instruction p = b.insts.get(0);
@@ -132,7 +137,9 @@ public final class Mem2Reg {
             Instruction slot = Instruction.alloca(p.ty.text);
             f.entry().insert(0, slot);
             Instruction load = Instruction.load(p.ty, slot);
-            b.insert(b.firstNonPhi(), load);
+            Instruction user = p.users.size() == 1 ? p.users.get(0) : null;
+            if (forward && user != null && user.op != Op.PHI) user.block.insertBefore(user, load);
+            else b.insert(b.firstNonPhi(), load);
             p.replaceAllUsesWith(load);
             for (int k = 0; k < p.numOps(); k++) {
                 BasicBlock pred = p.targets.get(k);

@@ -8,7 +8,6 @@ import impl.ir.Instruction.Op;
 import impl.ir.Ty;
 import impl.ir.Value;
 import java.util.ArrayList;
-import java.util.List;
 
 /**
  * Local rewriting to a fixpoint: constant folding, algebraic identities,
@@ -26,25 +25,22 @@ public final class Simplify {
     public static boolean run(Function f) {
         Simplify s = new Simplify();
         boolean any = false;
-        boolean changed = true;
-        while (changed) {
-            changed = false;
+        do {
+            s.mutated = false;
             for (BasicBlock b : f.blocks) {
                 for (Instruction i : new ArrayList<>(b.insts)) {
                     if (i.block == null) continue;
-                    s.mutated = false;
                     Value r = s.simplify(i);
                     if (r != null && r != i) {
                         i.replaceAllUsesWith(r);
                         if (!i.hasSideEffects()) i.erase();
-                        changed = true;
+                        s.mutated = true;
                     }
-                    changed |= s.mutated;
                 }
             }
-            changed |= Dce.run(f);
-            any |= changed;
-        }
+            s.mutated |= Dce.run(f);
+            any |= s.mutated;
+        } while (s.mutated);
         return any;
     }
 
@@ -86,15 +82,6 @@ public final class Simplify {
             a = i.op(0);
             b = i.op(1);
         }
-        // Two zero tests can share one comparison after short-circuit lowering.
-        if (i.ty == Ty.I1 && (i.op == Op.AND || i.op == Op.OR)
-                && a instanceof Instruction x && x.op == Op.ICMP && isConst(x.op(1), 0)
-                && b instanceof Instruction y && y.op == Op.ICMP && isConst(y.op(1), 0)
-                && x.pred.equals(i.op == Op.AND ? "eq" : "ne") && y.pred.equals(x.pred)
-                && x.op(0).ty == y.op(0).ty && x.users.size() == 1 && y.users.size() == 1) {
-            Value bits = insertBefore(i, Instruction.binary(Op.OR, x.op(0), y.op(0)));
-            return insertBefore(i, Instruction.icmp(x.pred, bits, x.op(1)));
-        }
         long ones = i.ty == Ty.I1 ? 1 : -1;
         switch (i.op) {
             case ADD -> {
@@ -112,8 +99,7 @@ public final class Simplify {
                 if (a == b) return Const.of(i.ty, 0);
                 if (b instanceof Const cb) {
                     // x - c -> x + (-c), so additions of constants combine
-                    Instruction add = insertBefore(i, Instruction.binary(Op.ADD, a, Const.of(i.ty, -cb.value)));
-                    return add;
+                    return insertBefore(i, Instruction.binary(Op.ADD, a, Const.of(i.ty, -cb.value)));
                 }
             }
             case MUL -> {
@@ -168,25 +154,13 @@ public final class Simplify {
             a = i.op(0);
             b = i.op(1);
         }
-        if (a == b) {
-            return Const.i1(switch (i.pred) {
-                case "eq", "sle", "sge", "ule", "uge" -> true;
-                default -> false;
-            });
-        }
-        // icmp (zext c), 0/1 where c is i1
+        if (a == b) return Const.i1(Fold.compare(i.pred, a.ty, 0, 0));
+        // A zero-extended boolean has only two possible comparison outcomes.
         if (a instanceof Instruction z && z.op == Op.ZEXT && z.op(0).ty == Ty.I1 && b instanceof Const cb) {
-            Value c = z.op(0);
-            boolean isTrue;
-            if (i.pred.equals("ne") && cb.value == 0 || i.pred.equals("eq") && cb.value == 1) {
-                isTrue = true;
-            } else if (i.pred.equals("eq") && cb.value == 0 || i.pred.equals("ne") && cb.value == 1) {
-                isTrue = false;
-            } else {
-                return null;
-            }
-            if (isTrue) return c;
-            return insertBefore(i, Instruction.binary(Op.XOR, c, Const.i1(true)));
+            boolean zero = Fold.compare(i.pred, a.ty, 0, cb.value);
+            boolean one = Fold.compare(i.pred, a.ty, 1, cb.value);
+            if (zero == one) return Const.i1(zero);
+            return one ? z.op(0) : insertBefore(i, Instruction.binary(Op.XOR, z.op(0), Const.i1(true)));
         }
         // x % 2^k == 0 (or != 0): a remainder is zero exactly when the low k bits are,
         // whatever the sign of x, so the remainder's sign fix-up is not needed.
@@ -213,6 +187,16 @@ public final class Simplify {
     private Value select(Instruction i) {
         if (i.op(0) instanceof Const c) return c.value != 0 ? i.op(1) : i.op(2);
         if (same(i.op(1), i.op(2))) return i.op(1);
+        // Two short-circuited zero tests can share a comparison.
+        boolean both = isConst(i.op(2), 0);
+        if (i.ty == Ty.I1 && (both || isConst(i.op(1), 1))
+                && i.op(0) instanceof Instruction x && x.op == Op.ICMP && isConst(x.op(1), 0)
+                && i.op(both ? 1 : 2) instanceof Instruction y && y.op == Op.ICMP && isConst(y.op(1), 0)
+                && x.pred.equals(both ? "eq" : "ne") && y.pred.equals(x.pred)
+                && x.op(0).ty == y.op(0).ty && x.users.size() == 1 && y.users.size() == 1) {
+            Value bits = insertBefore(i, Instruction.binary(Op.OR, x.op(0), y.op(0)));
+            return insertBefore(i, Instruction.icmp(x.pred, bits, x.op(1)));
+        }
         // Add the Boolean as 0 or 1 when only the increment and this select
         // use the old count. This exposes a private sum to Unroll.
         if (i.ty == Ty.I32 && i.op(1) instanceof Instruction a && a.op == Op.ADD
@@ -248,10 +232,7 @@ public final class Simplify {
         // br (!c), T, F -> br c, F, T
         if (i.op(0) instanceof Instruction x && x.op == Op.XOR && isConst(x.op(1), 1)) {
             i.setOperand(0, x.op(0));
-            List<impl.ir.BasicBlock> t = i.targets;
-            impl.ir.BasicBlock first = t.get(0);
-            t.set(0, t.get(1));
-            t.set(1, first);
+            java.util.Collections.swap(i.targets, 0, 1);
             mutated = true;
         }
         return null;

@@ -82,7 +82,7 @@ public final class Unroll {
         List<Instruction> phis = b.phis();
         List<Instruction> body = new ArrayList<>();
         for (Instruction i : b.insts) {
-            if (i.op == Op.ALLOCA) return false;
+            if (i.op == Op.ALLOCA || i.op == Op.CALL) return false;
             if (i.op != Op.PHI && i != term) body.add(i);
             // Values of B may leave B only through phis of exit, on the edge from B.
             for (Instruction u : i.users) {
@@ -96,8 +96,6 @@ public final class Unroll {
         int k = body.size() <= SIXTEEN ? 16 : body.size() <= EIGHT ? 8
                 : body.size() <= FOUR ? 4 : body.size() <= TWO ? 2 : 0;
         if (k == 0) return false;
-        // A call already amortizes the loop branch. Avoid growing call sites further.
-        if (k > 4 && body.stream().anyMatch(i -> i.op == Op.CALL)) k = 4;
         // A division expands into many instructions after copying.
         if (k == 8 && body.size() > 24 && body.stream().anyMatch(i -> i.op == Op.SREM || i.op == Op.SDIV)) k = 4;
         Chain chain = Bounds.upper(iv, 1) >= 0 ? chain(phis, b, pre, k) : null;
@@ -128,9 +126,12 @@ public final class Unroll {
             Instruction direction = append(guard, Instruction.icmp(up ? "sgt" : "slt", s, Const.i32(0)));
             enter = append(guard, Instruction.binary(Op.AND, direction, enter));
         }
+        // Reduce a nonnegative seed only if its original first multiply-add cannot overflow.
+        Value reducedSeed = null;
         if (chain != null) {
             Value seed = chain.state.incoming(guard);
-            Value safe = append(guard, Instruction.icmp("ult", seed, chain.update.op(1)));
+            Value safe = append(guard, Instruction.icmp("ule", seed, Const.i32(chain.maxSeed)));
+            reducedSeed = append(guard, Instruction.binary(Op.SREM, seed, chain.update.op(1)));
             enter = append(guard, Instruction.binary(Op.AND, enter, safe));
         }
         // For a private sum, delay % to the last copy. Otherwise
@@ -174,7 +175,7 @@ public final class Unroll {
         Map<Instruction, Instruction> heads = new HashMap<>();
         for (Instruction p : phis) {
             Instruction q = Instruction.phi(p.ty);
-            q.addIncoming(p.incoming(guard), guard);
+            q.addIncoming(chain != null && p == chain.state ? reducedSeed : p.incoming(guard), guard);
             loop.append(q);
             heads.put(p, q);
         }
@@ -371,7 +372,7 @@ public final class Unroll {
     /** Carry the dividend of x = (a*x + t) % d across a few steps.
      * We may also carry s += x when only s % d is observed. All other
      * consumers must see the actual remainder. */
-    private record Chain(Instruction state, Instruction update, Instruction total, int period) {}
+    private record Chain(Instruction state, Instruction update, Instruction total, int period, long maxSeed) {}
 
     private static Chain chain(List<Instruction> phis, BasicBlock b, BasicBlock guard, int k) {
         for (Instruction p : phis) {
@@ -402,7 +403,7 @@ public final class Unroll {
                 other = rem;
                 break;
             }
-            return new Chain(p, r, other, period);
+            return new Chain(p, r, other, period, (Integer.MAX_VALUE - term) / a.value);
         }
         return null;
     }
@@ -435,7 +436,6 @@ public final class Unroll {
     }
 
     private static Value lookup(Map<Value, Value> map, Value v) {
-        Value mapped = map.get(v);
-        return mapped == null ? v : mapped;
+        return map.getOrDefault(v, v);
     }
 }

@@ -47,11 +47,7 @@ public final class Gvn {
 
     static List<Object> key(Instruction i) {
         List<Object> k = new ArrayList<>();
-        k.add(i.op);
-        k.add(i.ty);
-        k.add(i.pred);
-        k.add(i.typeText);
-        k.add(i.callee);
+        java.util.Collections.addAll(k, i.op, i.ty, i.pred, i.typeText, i.callee);
         for (Value v : i.operands()) k.add(operandKey(v));
         return k;
     }
@@ -80,10 +76,13 @@ public final class Gvn {
     }
 
     private void visit(BasicBlock b, Map<Value, Value> memory, List<List<Object>> added) {
+        // Keep store addresses local to call-containing blocks to limit spills.
+        boolean calls = b.insts.stream().anyMatch(u -> u.op == Op.CALL);
         Instruction lastStore = null;
         for (Instruction i : new ArrayList<>(b.insts)) {
             if (i.isPureValue()) {
                 List<Object> k = key(i);
+                if (calls && i.op == Op.GEP && i.users.stream().anyMatch(u -> u.op == Op.STORE)) k.add(b);
                 Instruction existing = table.get(k);
                 if (existing != null) {
                     i.replaceAllUsesWith(existing);

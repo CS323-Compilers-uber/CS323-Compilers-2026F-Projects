@@ -36,7 +36,7 @@ public final class Optimizer {
             cleanValues(f);
             Cfg.simplify(f);
             if (Unroll.run(f)) cleanValues(f);
-            if (StrengthReduce.run(f)) cleanValues(f);
+            if (StrengthReduce.run(f, true)) cleanValues(f);
             OffsetGeps.run(f);
             PointerIv.run(f);
             Mem2Reg.lowerPhis(f);

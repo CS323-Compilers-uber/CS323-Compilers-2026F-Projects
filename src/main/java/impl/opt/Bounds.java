@@ -2,13 +2,10 @@ package impl.opt;
 
 import impl.ir.BasicBlock;
 import impl.ir.Const;
-import impl.ir.Function;
 import impl.ir.Instruction;
 import impl.ir.Instruction.Op;
 import impl.ir.Ty;
 import impl.ir.Value;
-import java.util.ArrayList;
-import java.util.List;
 
 /** Small non-negative bounds shared by array narrowing and loop arithmetic.
  * A negative answer means unknown. Never assume a read() result is positive. */
@@ -17,7 +14,7 @@ final class Bounds {
 
     // i starts at a constant. The backedge requires i+1 < n, so i never
     // reaches INT_MAX and its next increment cannot wrap.
-    private static long counter(Value v, int minimum) {
+    static long counter(Value v, int minimum) {
         if (!(v instanceof Instruction p) || p.op != Op.PHI || p.ty != Ty.I32 || p.numOps() != 2) return -1;
         BasicBlock b = p.block;
         int back = p.targets.indexOf(b);
@@ -49,27 +46,5 @@ final class Bounds {
             default -> Math.min(x, y - 1);
         };
         return hi <= Integer.MAX_VALUE ? hi : -1;
-    }
-
-    /** For i > 0, i <= trunc(x/i) iff i*i <= x, including negative x.
-     * Widen before multiplying and keep the comparison signed. */
-    static void run(Function f) {
-        for (BasicBlock b : f.blocks) {
-            for (Instruction test : new ArrayList<>(b.insts)) {
-                if (test.op != Op.ICMP || !(test.pred.equals("sle") || test.pred.equals("sge"))) continue;
-                int side = test.pred.equals("sle") ? 0 : 1;
-                Value i = test.op(side);
-                if (!(test.op(1 - side) instanceof Instruction div) || div.op != Op.SDIV
-                        || div.op(1) != i || div.users.size() != 1 || counter(i, 1) < 0) continue;
-                Instruction wide = Instruction.cast(Op.SEXT, i, Ty.I64);
-                Instruction square = Instruction.binary(Op.MUL, wide, wide);
-                Instruction x = Instruction.cast(Op.SEXT, div.op(0), Ty.I64);
-                Instruction result = Instruction.icmp("sle", square, x);
-                for (Instruction op : List.of(wide, square, x, result)) b.insertBefore(test, op);
-                test.replaceAllUsesWith(result);
-                test.erase();
-                div.erase();
-            }
-        }
     }
 }

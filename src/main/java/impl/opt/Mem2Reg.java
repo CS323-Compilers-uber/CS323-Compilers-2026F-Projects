@@ -120,26 +120,25 @@ public final class Mem2Reg {
         }
     }
 
-    /** At -O0 one private slot per phi can avoid redundant edge copies.
-     * Load once on block entry. No other phi uses this slot, and every
-     * incoming edge overwrites it, even if another edge ran a store earlier.
-     * All reads precede the next stores, preserving parallel assignments. */
+    /** At -O0, lower a single phi to avoid edge copies without adding many slots.
+     * Each incoming edge overwrites the slot before the block reads it.
+     * Outside self-loops, skip joins where every store would be speculative. */
     static void lowerPhis(Function f) {
         for (BasicBlock b : f.blocks) {
-            if (!b.successors().contains(b)) continue;
-            for (Instruction p : b.phis()) {
-                if (p.ty != Ty.I32 && p.ty != Ty.PTR) continue;
-                Instruction slot = Instruction.alloca(p.ty.text);
-                f.entry().insert(0, slot);
-                Instruction load = Instruction.load(p.ty, slot);
-                b.insert(b.firstNonPhi(), load);
-                p.replaceAllUsesWith(load);
-                for (int k = 0; k < p.numOps(); k++) {
-                    BasicBlock pred = p.targets.get(k);
-                    pred.insertBefore(pred.terminator(), Instruction.store(p.op(k), slot));
-                }
-                p.erase();
+            if (b.firstNonPhi() != 1) continue;
+            Instruction p = b.insts.get(0);
+            if (!p.targets.contains(b) && p.targets.stream().allMatch(t -> t.terminator().op == Op.CONDBR)) continue;
+            if (p.ty != Ty.I32 && p.ty != Ty.PTR) continue;
+            Instruction slot = Instruction.alloca(p.ty.text);
+            f.entry().insert(0, slot);
+            Instruction load = Instruction.load(p.ty, slot);
+            b.insert(b.firstNonPhi(), load);
+            p.replaceAllUsesWith(load);
+            for (int k = 0; k < p.numOps(); k++) {
+                BasicBlock pred = p.targets.get(k);
+                pred.insertBefore(pred.terminator(), Instruction.store(p.op(k), slot));
             }
+            p.erase();
         }
     }
 }

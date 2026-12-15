@@ -234,7 +234,8 @@ public final class Unroll {
                     next.put(i, lookup(next, i.op(0)));
                     continue;
                 }
-                if ((rem != null || chain != null) && i.op == Op.SREM && i.op(0) == iv && i.op(1) instanceof Const d
+                // Unit counter: (iv+j)%d needs at most one subtraction from iv%d+j.
+                if (i.op == Op.SREM && i.op(0) == iv && i.op(1) instanceof Const d
                         && d.value >= k && d.value <= Integer.MAX_VALUE - k && Bounds.upper(iv, 1) >= 0) {
                     if (j == 0) {
                         firstRem.put(i, append(loop, Instruction.binary(Op.SREM, heads.get(iv), d)));

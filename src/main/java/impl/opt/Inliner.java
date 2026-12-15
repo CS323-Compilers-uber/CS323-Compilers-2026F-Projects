@@ -21,12 +21,11 @@ public final class Inliner {
         for (Function f : module.functions) {
             for (Instruction call : calls(f)) {
                 Function g = call.callee;
-                // Restrict ordinary calls to small straight-line bodies.
-                if (f == g || g.name.equals("main0") || g.blocks.size() != 1
+                // Include small branching helpers without loop-carried values.
+                if (f == g || g.name.equals("main0") || g.blocks.size() > 5
+                        || g.blocks.stream().anyMatch(b -> !b.phis().isEmpty())
                         || g.instructionCount() > 60 || f.instructionCount() > 4000) continue;
-                if (calls(g).stream().noneMatch(i -> i.callee == g)) {
-                    inline(f, call, copy(f, call));
-                }
+                if (calls(g).stream().noneMatch(i -> i.callee == g)) inline(f, call, copy(f, call));
             }
         }
         for (Function f : module.functions) {
@@ -37,21 +36,15 @@ public final class Inliner {
             for (int round = 0; round < 2 && f.instructionCount() <= 120; round++) {
                 List<Instruction> sites = calls(f).stream().filter(i -> i.callee == f).toList();
                 if (sites.isEmpty() || sites.size() > 4) break;
-                List<List<BasicBlock>> bodies = new ArrayList<>();
-                for (Instruction site : sites) bodies.add(copy(f, site));
+                List<List<BasicBlock>> bodies = sites.stream().map(site -> copy(f, site)).toList();
                 for (int k = 0; k < sites.size(); k++) inline(f, sites.get(k), bodies.get(k));
             }
         }
     }
 
     private static List<Instruction> calls(Function f) {
-        List<Instruction> sites = new ArrayList<>();
-        for (BasicBlock b : f.blocks) {
-            for (Instruction i : b.insts) {
-                if (i.op == Op.CALL && !i.callee.external) sites.add(i);
-            }
-        }
-        return sites;
+        return f.blocks.stream().flatMap(b -> b.insts.stream())
+                .filter(i -> i.op == Op.CALL && !i.callee.external).toList();
     }
 
     /** Clone all definitions first, then reconnect uses (including phi backedges). */
@@ -86,6 +79,15 @@ public final class Inliner {
     /** Split at the call. Each return jumps to rest and supplies its result. */
     private static void inline(Function f, Instruction call, List<BasicBlock> body) {
         BasicBlock site = call.block;
+        // For return self(...), the copy can return directly to the caller.
+        if (call.callee == f && call.ty != Ty.VOID && site.insts.indexOf(call) == site.insts.size() - 2
+                && site.terminator().op == Op.RET && site.terminator().op(0) == call) {
+            site.terminator().erase();
+            call.erase();
+            site.append(Instruction.br(body.get(0)));
+            f.blocks.addAll(f.blocks.indexOf(site) + 1, body);
+            return;
+        }
         BasicBlock rest = f.newBlock("cont");
         List<Instruction> tail = site.insts.subList(site.insts.indexOf(call) + 1, site.insts.size());
         for (Instruction i : tail) rest.append(i);

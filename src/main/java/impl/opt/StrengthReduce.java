@@ -35,7 +35,7 @@ public final class StrengthReduce {
         return run(f, true);
     }
 
-    /** Without divisions, sdiv/srem by constants are left for a later run. */
+    /** Share quotients and exploit bounds before unrolling. Lower other divisions afterwards. */
     public static boolean run(Function f, boolean divisions) {
         boolean changed = false;
         for (BasicBlock b : f.blocks) {
@@ -56,7 +56,29 @@ public final class StrengthReduce {
     }
 
     private static Value rewrite(Instruction i, boolean divisions) {
+        // For i > 0, i <= trunc(x/i) is equivalent to i*i <= x, even for x < 0.
+        if (i.op == Op.ICMP && (i.pred.equals("sle") || i.pred.equals("sge"))) {
+            int side = i.pred.equals("sle") ? 0 : 1;
+            Value v = i.op(side);
+            if (i.op(1 - side) instanceof Instruction div && div.op == Op.SDIV
+                    && div.op(1) == v && div.users.size() == 1 && Bounds.counter(v, 1) >= 0) {
+                Value wide = emit(i, Instruction.cast(Op.SEXT, v, Ty.I64));
+                Value x = emit(i, Instruction.cast(Op.SEXT, div.op(0), Ty.I64));
+                return emit(i, Instruction.icmp("sle", bin(i, Op.MUL, wide, wide), x));
+            }
+        }
         if (i.ty != Ty.I32) return null;
+        if (!divisions && (i.op == Op.SDIV || i.op == Op.SREM) && i.op(1) instanceof Const d
+                && d.value > 1 && Long.bitCount(d.value) == 1 && Bounds.upper(i.op(0), 6) >= 0) {
+            if (i.op == Op.SREM) return bin(i, Op.AND, i.op(0), Const.i32(d.value - 1));
+            return bin(i, Op.ASHR, i.op(0), Const.i32(Long.numberOfTrailingZeros(d.value)));
+        }
+        // One quotient suffices for both x/d and x%d. GVN merges the two divisions.
+        if (!divisions && i.op == Op.SREM && i.op(0).users.stream().anyMatch(q ->
+                q.op == Op.SDIV && q.block == i.block && Simplify.same(q.op(1), i.op(1)))) {
+            Value q = bin(i, Op.SDIV, i.op(0), i.op(1));
+            return bin(i, Op.SUB, i.op(0), bin(i, Op.MUL, q, i.op(1)));
+        }
         if (divisions && (i.op == Op.SDIV || i.op == Op.SREM) && i.op(1) instanceof Const c) {
             return divide(i, i.op(0), c.value, i.op == Op.SREM);
         }

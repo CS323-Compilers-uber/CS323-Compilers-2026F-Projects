@@ -25,17 +25,13 @@ public final class Optimizer {
         NarrowArrays.run(module);
         for (Function f : module.functions) {
             ExpandMemOps.run(f);
-            Simplify.run(f);
-            Cfg.simplify(f);
-            Gvn.run(f);
-            Simplify.run(f);
-            for (int round = 0; round < 4 && IfConvert.run(f); round++) {
+            for (int round = 0; ; round++) {
                 Simplify.run(f);
                 Cfg.simplify(f);
                 Gvn.run(f);
                 Simplify.run(f);
+                if (round == 4 || !IfConvert.run(f)) break;
             }
-            Bounds.run(f);
             StrengthReduce.run(f, false);
             cleanValues(f);
             Cfg.simplify(f);

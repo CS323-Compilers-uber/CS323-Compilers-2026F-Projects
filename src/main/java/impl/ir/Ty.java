@@ -1,8 +1,16 @@
 package impl.ir;
 
-/** First-class LLVM types used by the IR; aggregates appear only as type text of alloca and GEP. */
+/**
+ * First-class LLVM types used by the IR; aggregates appear only as type text of
+ * alloca and GEP.
+ */
 public enum Ty {
-    VOID("void"), I1("i1"), I8("i8"), I32("i32"), I64("i64"), PTR("ptr");
+    VOID("void"),
+    I1("i1"),
+    I8("i8"),
+    I32("i32"),
+    I64("i64"),
+    PTR("ptr");
 
     public final String text;
 
@@ -17,7 +25,9 @@ public enum Ty {
             case I8 -> 8;
             case I32 -> 32;
             case I64 -> 64;
-            default -> throw new IllegalStateException("not an integer type: " + this);
+            default -> throw new IllegalStateException(
+                "not an integer type: " + this
+            );
         };
     }
 }

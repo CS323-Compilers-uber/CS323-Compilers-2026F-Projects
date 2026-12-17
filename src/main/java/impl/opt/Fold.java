@@ -10,10 +10,16 @@ import impl.ir.Ty;
  * shift): such an operation is left in the program as written.
  */
 public final class Fold {
+
     private Fold() {}
 
     public static Const binary(Op op, Ty ty, long a, long b) {
-        long min = ty == Ty.I64 ? Long.MIN_VALUE : ty == Ty.I32 ? Integer.MIN_VALUE : Long.MIN_VALUE;
+        long min =
+            ty == Ty.I64
+                ? Long.MIN_VALUE
+                : ty == Ty.I32
+                  ? Integer.MIN_VALUE
+                  : Long.MIN_VALUE;
         long r;
         switch (op) {
             case ADD -> r = a + b;
@@ -43,7 +49,10 @@ public final class Fold {
         return Const.of(ty, r);
     }
 
-    /** The bits of a (sign-extended) as an unsigned number of ty's width; i64 stays as is. */
+    /**
+     * The bits of a (sign-extended) as an unsigned number of ty's width; i64 stays
+     * as is.
+     */
     public static long unsigned(Ty ty, long a) {
         return switch (ty) {
             case I1 -> a & 1;
@@ -61,10 +70,22 @@ public final class Fold {
             case "sle" -> a <= b;
             case "sgt" -> a > b;
             case "sge" -> a >= b;
-            case "ult" -> Long.compareUnsigned(unsigned(ty, a), unsigned(ty, b)) < 0;
-            case "ule" -> Long.compareUnsigned(unsigned(ty, a), unsigned(ty, b)) <= 0;
-            case "ugt" -> Long.compareUnsigned(unsigned(ty, a), unsigned(ty, b)) > 0;
-            case "uge" -> Long.compareUnsigned(unsigned(ty, a), unsigned(ty, b)) >= 0;
+            case "ult" -> Long.compareUnsigned(
+                unsigned(ty, a),
+                unsigned(ty, b)
+            ) < 0;
+            case "ule" -> Long.compareUnsigned(
+                unsigned(ty, a),
+                unsigned(ty, b)
+            ) <= 0;
+            case "ugt" -> Long.compareUnsigned(
+                unsigned(ty, a),
+                unsigned(ty, b)
+            ) > 0;
+            case "uge" -> Long.compareUnsigned(
+                unsigned(ty, a),
+                unsigned(ty, b)
+            ) >= 0;
             default -> null;
         };
     }
@@ -101,7 +122,9 @@ public final class Fold {
         };
     }
 
-    /** The fixed runtime's __spl_pow: a negative exponent gives 0; products wrap. */
+    /**
+     * The fixed runtime's __spl_pow: a negative exponent gives 0; products wrap.
+     */
     public static int pow(int base, int exponent) {
         int result = 1;
         if (exponent < 0) return 0;

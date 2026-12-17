@@ -12,13 +12,20 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-/** Unroll single-block loops and prune redundant remainder tests in two-block searches.
- * At -O0 a loop-carried value normally crosses a stack slot on every iteration.
- * Group k copies behind an i64 guard i + (k-1)*step < bound (or its mirror).
- * The last step still tests the original bound. Leftovers run in the original loop. */
+/**
+ * Unroll single-block loops and prune redundant remainder tests in two-block
+ * searches. At -O0 a loop-carried value normally crosses a stack slot on every
+ * iteration. Group k copies behind an i64 guard i + (k-1)*step < bound (or its
+ * mirror). The last step still tests the original bound. Leftovers run in the
+ * original loop.
+ */
 public final class Unroll {
+
     // Maximum body size for each unroll factor.
-    private static final int SIXTEEN = 20, EIGHT = 32, FOUR = 40, TWO = 100;
+    private static final int SIXTEEN = 20,
+        EIGHT = 32,
+        FOUR = 40,
+        TWO = 100;
 
     private Unroll() {}
 
@@ -32,38 +39,91 @@ public final class Unroll {
     // Keep both continuation tests, even when their arithmetic can wrap.
     private static boolean skipEven(BasicBlock head) {
         if (head.insts.size() != 4 || head.firstNonPhi() != 1) return false;
-        Instruction d = head.insts.get(0), rem = head.insts.get(1), eq = head.insts.get(2);
-        if (d.ty != Ty.I32 || d.numOps() != 2 || rem.op != Op.SREM || rem.op(1) != d || rem.op(0) == d
-                || eq.op != Op.ICMP || !eq.pred.equals("eq") || eq.op(0) != rem || head.terminator().op(0) != eq
-                || !(eq.op(1) instanceof Const r) || Math.abs(r.value) >= 2) return false;
+        Instruction d = head.insts.get(0),
+            rem = head.insts.get(1),
+            eq = head.insts.get(2);
+        if (
+            d.ty != Ty.I32 ||
+            d.numOps() != 2 ||
+            rem.op != Op.SREM ||
+            rem.op(1) != d ||
+            rem.op(0) == d ||
+            eq.op != Op.ICMP ||
+            !eq.pred.equals("eq") ||
+            eq.op(0) != rem ||
+            head.terminator().op(0) != eq ||
+            !(eq.op(1) instanceof Const r) ||
+            Math.abs(r.value) >= 2
+        ) return false;
         BasicBlock latch = head.successors().get(1);
         int back = d.targets.indexOf(latch);
-        if (back < 0 || !Simplify.isConst(d.op(1 - back), 2) || latch.terminator().op != Op.CONDBR
-                || latch.successors().get(0) != head || head.parent.predecessors().get(latch).size() != 1) return false;
-        Instruction inc = latch.insts.get(0), branch = latch.terminator();
-        if (inc.op != Op.ADD || inc.op(0) != d || !Simplify.isConst(inc.op(1), 1) || d.op(back) != inc) return false;
+        if (
+            back < 0 ||
+            !Simplify.isConst(d.op(1 - back), 2) ||
+            latch.terminator().op != Op.CONDBR ||
+            latch.successors().get(0) != head ||
+            head.parent.predecessors().get(latch).size() != 1
+        ) return false;
+        Instruction inc = latch.insts.get(0),
+            branch = latch.terminator();
+        if (
+            inc.op != Op.ADD ||
+            inc.op(0) != d ||
+            !Simplify.isConst(inc.op(1), 1) ||
+            d.op(back) != inc
+        ) return false;
         // Skipping the last miss must not change any observable value.
         BasicBlock exit = latch.successors().get(1);
-        if (exit.insts.size() != 1 || exit.terminator().op != Op.RET
-                || exit.terminator().operands().stream().anyMatch(v -> v instanceof Instruction)) return false;
-        List<Instruction> test = List.copyOf(latch.insts.subList(1, latch.insts.size() - 1));
+        if (
+            exit.insts.size() != 1 ||
+            exit.terminator().op != Op.RET ||
+            exit
+                .terminator()
+                .operands()
+                .stream()
+                .anyMatch(v -> v instanceof Instruction)
+        ) return false;
+        List<Instruction> test = List.copyOf(
+            latch.insts.subList(1, latch.insts.size() - 1)
+        );
         if (test.size() > 3 || !test.contains(branch.op(0))) return false;
         // Only duplicate nontrapping arithmetic on the counter and loop invariants.
         for (Instruction i : test) {
-            if (i.op != Op.ICMP && i.op != Op.MUL && i.op != Op.ADD && i.op != Op.SUB) return false;
-            if (i.operands().contains(rem) || i.operands().contains(eq)) return false;
+            if (
+                i.op != Op.ICMP &&
+                i.op != Op.MUL &&
+                i.op != Op.ADD &&
+                i.op != Op.SUB
+            ) return false;
+            if (
+                i.operands().contains(rem) || i.operands().contains(eq)
+            ) return false;
         }
         latch.insts.remove(branch);
-        // Round a positive even candidate up by one. Leave zero and wrapped values alone.
+        // Round a positive even candidate up by one. Leave zero and wrapped values
+        // alone.
         Value odd = append(latch, Instruction.binary(Op.OR, inc, Const.i32(1)));
-        Value positive = append(latch, Instruction.icmp("sgt", inc, Const.i32(0)));
+        Value positive = append(
+            latch,
+            Instruction.icmp("sgt", inc, Const.i32(0))
+        );
         Value next = append(latch, Instruction.select(positive, odd, inc));
         Map<Value, Value> copy = new HashMap<>();
         // Simplification may have expressed the bound using d instead of inc.
-        copy.put(d, append(latch, Instruction.binary(Op.SUB, next, Const.i32(1))));
+        copy.put(
+            d,
+            append(latch, Instruction.binary(Op.SUB, next, Const.i32(1)))
+        );
         copy.put(inc, next);
-        for (Instruction i : test) copy.put(i, append(latch, cloneWith(i, copy)));
-        branch.setOperand(0, append(latch, Instruction.binary(Op.AND, branch.op(0), copy.get(branch.op(0)))));
+        for (Instruction i : test)
+            copy.put(i, append(latch, cloneWith(i, copy)));
+        branch.setOperand(
+            0,
+            append(
+                latch,
+                Instruction.binary(Op.AND, branch.op(0), copy.get(branch.op(0)))
+            )
+        );
         latch.append(branch);
         d.setOperand(back, next);
         return true;
@@ -76,21 +136,38 @@ public final class Unroll {
         boolean loopOnTrue = term.targets.get(0) == b;
         if (loopOnTrue == (term.targets.get(1) == b)) return false;
         BasicBlock exit = term.targets.get(loopOnTrue ? 1 : 0);
-        if (!(term.op(0) instanceof Instruction cmp) || cmp.op != Op.ICMP || cmp.block != b) return false;
+        if (
+            !(term.op(0) instanceof Instruction cmp) ||
+            cmp.op != Op.ICMP ||
+            cmp.block != b
+        ) return false;
         String pred = loopOnTrue ? cmp.pred : Fold.inverse(cmp.pred);
-        // The stepped value may stand on either side of the comparison (i' < n or n > i').
+        // The stepped value may stand on either side of the comparison (i' < n or n >
+        // i').
         int stepSide = defined(cmp.op(0), Op.ADD, b) ? 0 : 1;
         if (stepSide == 1) pred = Fold.swapped(pred);
         boolean up = pred.equals("slt") || pred.equals("sle");
         if (!up && !pred.equals("sgt") && !pred.equals("sge")) return false;
-        if (!(cmp.op(stepSide) instanceof Instruction step) || !defined(step, Op.ADD, b)) return false;
-        Instruction iv = defined(step.op(0), Op.PHI, b) ? (Instruction) step.op(0)
-                : defined(step.op(1), Op.PHI, b) ? (Instruction) step.op(1) : null;
+        if (
+            !(cmp.op(stepSide) instanceof Instruction step) ||
+            !defined(step, Op.ADD, b)
+        ) return false;
+        Instruction iv = defined(step.op(0), Op.PHI, b)
+            ? (Instruction) step.op(0)
+            : defined(step.op(1), Op.PHI, b)
+              ? (Instruction) step.op(1)
+              : null;
         if (iv == null || iv.ty != Ty.I32) return false;
         Value s = step.op(0) == iv ? step.op(1) : step.op(0);
         if (s instanceof Const c) {
-            if (up ? c.value <= 0 || c.value > 1 << 16 : c.value >= 0 || c.value < -(1 << 16)) return false;
-        } else if (s.ty != Ty.I32 || s instanceof Instruction si && si.block == b) {
+            if (
+                up
+                    ? c.value <= 0 || c.value > 1 << 16
+                    : c.value >= 0 || c.value < -(1 << 16)
+            ) return false;
+        } else if (
+            s.ty != Ty.I32 || (s instanceof Instruction si && si.block == b)
+        ) {
             return false;
         }
         Value bound = cmp.op(1 - stepSide);
@@ -115,11 +192,23 @@ public final class Unroll {
                 }
             }
         }
-        int k = body.size() <= SIXTEEN ? 16 : body.size() <= EIGHT ? 8
-                : body.size() <= FOUR ? 4 : body.size() <= TWO ? 2 : 0;
+        int k =
+            body.size() <= SIXTEEN
+                ? 16
+                : body.size() <= EIGHT
+                  ? 8
+                  : body.size() <= FOUR
+                    ? 4
+                    : body.size() <= TWO
+                      ? 2
+                      : 0;
         if (k == 0) return false;
         // A division expands into many instructions after copying.
-        if (k == 8 && body.size() > 24 && body.stream().anyMatch(i -> i.op == Op.SREM || i.op == Op.SDIV)) k = 4;
+        if (
+            k == 8 &&
+            body.size() > 24 &&
+            body.stream().anyMatch(i -> i.op == Op.SREM || i.op == Op.SDIV)
+        ) k = 4;
         Chain chain = Bounds.upper(iv, 1) >= 0 ? chain(phis, b, pre, k) : null;
         // Finish each unrolled group on a reduced state.
         if (chain != null) k -= k % chain.period;
@@ -133,21 +222,40 @@ public final class Unroll {
         pre.terminator().targets.replaceAll(t -> t == b ? guard : t);
         b.replacePhiIncomingBlock(pre, guard);
         Value wideStep = append(guard, Instruction.cast(Op.SEXT, s, Ty.I64));
-        Value distance = append(guard, Instruction.binary(Op.MUL, wideStep, Const.of(Ty.I64, k - 1)));
-        Instruction wideBound = append(guard, Instruction.cast(Op.SEXT, bound, Ty.I64));
-        Instruction lim = append(guard, Instruction.binary(Op.SUB, wideBound, distance));
+        Value distance = append(
+            guard,
+            Instruction.binary(Op.MUL, wideStep, Const.of(Ty.I64, k - 1))
+        );
+        Instruction wideBound = append(
+            guard,
+            Instruction.cast(Op.SEXT, bound, Ty.I64)
+        );
+        Instruction lim = append(
+            guard,
+            Instruction.binary(Op.SUB, wideBound, distance)
+        );
         Instruction enter = test(guard, iv.incoming(guard), pred, lim);
         if (!(s instanceof Const)) {
             // A variable step must move i toward n, or i would not be monotonic.
-            Instruction direction = append(guard, Instruction.icmp(up ? "sgt" : "slt", s, Const.i32(0)));
+            Instruction direction = append(
+                guard,
+                Instruction.icmp(up ? "sgt" : "slt", s, Const.i32(0))
+            );
             enter = append(guard, Instruction.binary(Op.AND, direction, enter));
         }
-        // Reduce a nonnegative seed only if its original first multiply-add cannot overflow.
+        // Reduce a nonnegative seed only if its original first multiply-add cannot
+        // overflow.
         Value reducedSeed = null;
         if (chain != null) {
             Value seed = chain.state.incoming(guard);
-            Value safe = append(guard, Instruction.icmp("ule", seed, Const.i32(chain.maxSeed)));
-            reducedSeed = append(guard, Instruction.binary(Op.SREM, seed, chain.update.op(1)));
+            Value safe = append(
+                guard,
+                Instruction.icmp("ule", seed, Const.i32(chain.maxSeed))
+            );
+            reducedSeed = append(
+                guard,
+                Instruction.binary(Op.SREM, seed, chain.update.op(1))
+            );
             enter = append(guard, Instruction.binary(Op.AND, enter, safe));
         }
         // For a private sum, delay % to the last copy. Otherwise
@@ -156,24 +264,45 @@ public final class Unroll {
         Instruction rem = null;
         Instruction sum = null;
         long limit = 0;
-        if (chain == null && pred.equals("slt") && Simplify.isConst(s, 1) && iv.incoming(guard) instanceof Const start) {
+        if (
+            chain == null &&
+            pred.equals("slt") &&
+            Simplify.isConst(s, 1) &&
+            iv.incoming(guard) instanceof Const start
+        ) {
             for (Instruction p : phis) {
-                if (!(p.incoming(b) instanceof Instruction r) || r.block != b || r.op != Op.SREM
-                        || !(r.op(1) instanceof Const d) || d.value <= 0) continue;
+                if (
+                    !(p.incoming(b) instanceof Instruction r) ||
+                    r.block != b ||
+                    r.op != Op.SREM ||
+                    !(r.op(1) instanceof Const d) ||
+                    d.value <= 0
+                ) continue;
                 if (start.value >= 0) plan = privateSum(p, r, d, guard, k);
                 if (plan != null) {
                     // A value carried from an outer loop may not be reduced yet.
                     Value init = p.incoming(guard);
                     if (!(init instanceof Const)) {
-                        Value small = append(guard, Instruction.icmp("ult", init, d));
-                        enter = append(guard, Instruction.binary(Op.AND, enter, small));
+                        Value small = append(
+                            guard,
+                            Instruction.icmp("ult", init, d)
+                        );
+                        enter = append(
+                            guard,
+                            Instruction.binary(Op.AND, enter, small)
+                        );
                     }
                     rem = r;
                     break;
                 }
                 // Avoid falling back to a long scalar loop when a sum wraps frequently.
-                if (bound instanceof Const end && end.value > start.value
-                        && r.op(0) instanceof Instruction add && add.op == Op.ADD && add.op(0) == p) {
+                if (
+                    bound instanceof Const end &&
+                    end.value > start.value &&
+                    r.op(0) instanceof Instruction add &&
+                    add.op == Op.ADD &&
+                    add.op(0) == p
+                ) {
                     long delta = StrengthReduce.magnitude(add.op(1));
                     if ((end.value - start.value) * delta >= d.value) continue;
                     limit = d.value - k * delta;
@@ -191,7 +320,12 @@ public final class Unroll {
         Map<Instruction, Instruction> heads = new HashMap<>();
         for (Instruction p : phis) {
             Instruction q = Instruction.phi(p.ty);
-            q.addIncoming(chain != null && p == chain.state ? reducedSeed : p.incoming(guard), guard);
+            q.addIncoming(
+                chain != null && p == chain.state
+                    ? reducedSeed
+                    : p.incoming(guard),
+                guard
+            );
             loop.append(q);
             heads.put(p, q);
         }
@@ -200,18 +334,25 @@ public final class Unroll {
         Map<Instruction, Value> firstRem = new HashMap<>();
         // In a group compute x_j = a^j * x_0 + offset_j, where
         // offset_j = a * offset_(j-1) + term_j. Only x_0 depends on the previous group.
-        Value startValue = null, offset = null;
+        Value startValue = null,
+            offset = null;
         long factor = 1;
         // Keep two independent sums until the final copy.
         Value even = plan == null ? null : heads.get(plan.state);
-        if (plan != null && plan.wide) even = append(loop, Instruction.cast(Op.ZEXT, even, Ty.I64));
+        if (plan != null && plan.wide) even = append(
+            loop,
+            Instruction.cast(Op.ZEXT, even, Ty.I64)
+        );
         Value odd = plan == null ? null : Const.of(even.ty, 0);
         Map<Value, Value> copy = null;
         for (int j = 0; j < k; j++) {
             Map<Value, Value> next = new HashMap<>();
             for (Instruction p : phis) {
-                Value carried = j == 0 ? heads.get(p) : lookup(copy, p.incoming(b));
-                if (chain != null && p == chain.state && j % chain.period == 0) {
+                Value carried =
+                    j == 0 ? heads.get(p) : lookup(copy, p.incoming(b));
+                if (
+                    chain != null && p == chain.state && j % chain.period == 0
+                ) {
                     startValue = carried;
                     factor = 1;
                     offset = null;
@@ -219,7 +360,10 @@ public final class Unroll {
                 next.put(p, carried);
             }
             for (Instruction i : body) {
-                if ((i == rem && plan == null) || (chain != null && i == chain.total && j + 1 < k)) {
+                if (
+                    (i == rem && plan == null) ||
+                    (chain != null && i == chain.total && j + 1 < k)
+                ) {
                     next.put(i, lookup(next, i.op(0)));
                     continue;
                 }
@@ -227,31 +371,70 @@ public final class Unroll {
                     Value piece = lookup(next, plan.terms.get(0));
                     for (int t = 1; t < plan.terms.size(); t++) {
                         Value extra = lookup(next, plan.terms.get(t));
-                        piece = append(loop, Instruction.binary(Op.ADD, piece, extra));
+                        piece = append(
+                            loop,
+                            Instruction.binary(Op.ADD, piece, extra)
+                        );
                     }
-                    if (plan.wide) piece = append(loop, Instruction.cast(Op.ZEXT, piece, Ty.I64));
-                    if ((j & 1) == 0) even = append(loop, Instruction.binary(Op.ADD, even, piece));
-                    else odd = append(loop, Instruction.binary(Op.ADD, odd, piece));
+                    if (plan.wide) piece = append(
+                        loop,
+                        Instruction.cast(Op.ZEXT, piece, Ty.I64)
+                    );
+                    if ((j & 1) == 0) even = append(
+                        loop,
+                        Instruction.binary(Op.ADD, even, piece)
+                    );
+                    else odd = append(
+                        loop,
+                        Instruction.binary(Op.ADD, odd, piece)
+                    );
                     // Intermediate results are private. Keep the original phi input
                     // for the dead addition chain until the post-unroll cleanup.
                     Value result = heads.get(plan.state);
                     if (j + 1 == k) {
-                        Value x = append(loop, Instruction.binary(Op.ADD, even, odd));
+                        Value x = append(
+                            loop,
+                            Instruction.binary(Op.ADD, even, odd)
+                        );
                         Const d = Const.of(x.ty, ((Const) i.op(1)).value);
-                        result = plan.once ? reduceOnce(loop, x, d) : append(loop, Instruction.binary(Op.SREM, x, d));
-                        if (plan.wide) result = append(loop, Instruction.cast(Op.TRUNC, result, Ty.I32));
+                        result = plan.once
+                            ? reduceOnce(loop, x, d)
+                            : append(loop, Instruction.binary(Op.SREM, x, d));
+                        if (plan.wide) result = append(
+                            loop,
+                            Instruction.cast(Op.TRUNC, result, Ty.I32)
+                        );
                     }
                     next.put(i, result);
                     continue;
                 }
                 // Unit counter: (iv+j)%d needs at most one subtraction from iv%d+j.
-                if (i.op == Op.SREM && i.op(0) == iv && i.op(1) instanceof Const d
-                        && d.value >= k && d.value <= Integer.MAX_VALUE - k && Bounds.upper(iv, 1) >= 0) {
+                if (
+                    i.op == Op.SREM &&
+                    i.op(0) == iv &&
+                    i.op(1) instanceof Const d &&
+                    d.value >= k &&
+                    d.value <= Integer.MAX_VALUE - k &&
+                    Bounds.upper(iv, 1) >= 0
+                ) {
                     if (j == 0) {
-                        firstRem.put(i, append(loop, Instruction.binary(Op.SREM, heads.get(iv), d)));
+                        firstRem.put(
+                            i,
+                            append(
+                                loop,
+                                Instruction.binary(Op.SREM, heads.get(iv), d)
+                            )
+                        );
                         next.put(i, firstRem.get(i));
                     } else {
-                        Value x = append(loop, Instruction.binary(Op.ADD, firstRem.get(i), Const.i32(j)));
+                        Value x = append(
+                            loop,
+                            Instruction.binary(
+                                Op.ADD,
+                                firstRem.get(i),
+                                Const.i32(j)
+                            )
+                        );
                         next.put(i, reduceOnce(loop, x, d));
                     }
                     continue;
@@ -262,16 +445,36 @@ public final class Unroll {
                     Value termValue = lookup(next, i.op(1));
                     if (offset == null) offset = termValue;
                     else {
-                        Value scaled = append(loop, Instruction.binary(Op.MUL, offset, a));
-                        offset = append(loop, Instruction.binary(Op.ADD, scaled, termValue));
+                        Value scaled = append(
+                            loop,
+                            Instruction.binary(Op.MUL, offset, a)
+                        );
+                        offset = append(
+                            loop,
+                            Instruction.binary(Op.ADD, scaled, termValue)
+                        );
                     }
-                    Value x = append(loop, Instruction.binary(Op.MUL, startValue, Const.i32(factor)));
-                    next.put(i, append(loop, Instruction.binary(Op.ADD, x, offset)));
+                    Value x = append(
+                        loop,
+                        Instruction.binary(
+                            Op.MUL,
+                            startValue,
+                            Const.i32(factor)
+                        )
+                    );
+                    next.put(
+                        i,
+                        append(loop, Instruction.binary(Op.ADD, x, offset))
+                    );
                     continue;
                 }
                 Instruction clone = cloneWith(i, next);
-                if (chain != null && chain.total != null && i == chain.total.op(0)
-                        && (j + 1) % chain.period != 0) {
+                if (
+                    chain != null &&
+                    chain.total != null &&
+                    i == chain.total.op(0) &&
+                    (j + 1) % chain.period != 0
+                ) {
                     clone.setOperand(1, lookup(next, chain.update.op(0)));
                 }
                 loop.append(clone);
@@ -279,22 +482,31 @@ public final class Unroll {
             }
             copy = next;
         }
-        for (Instruction p : phis) heads.get(p).addIncoming(lookup(copy, p.incoming(b)), loop);
+        for (Instruction p : phis)
+            heads.get(p).addIncoming(lookup(copy, p.incoming(b)), loop);
         Instruction again = test(loop, copy.get(step), pred, lim);
         if (sum != null) again = within(loop, again, copy.get(rem), limit);
         loop.append(Instruction.condbr(again, loop, rest));
 
         // rest: the original exit test after the last copy.
         Value last = copy.get(cmp);
-        rest.append(loopOnTrue ? Instruction.condbr(last, b, exit) : Instruction.condbr(last, exit, b));
-        for (Instruction p : phis) p.addIncoming(lookup(copy, p.incoming(b)), rest);
+        rest.append(
+            loopOnTrue
+                ? Instruction.condbr(last, b, exit)
+                : Instruction.condbr(last, exit, b)
+        );
+        for (Instruction p : phis)
+            p.addIncoming(lookup(copy, p.incoming(b)), rest);
         for (Instruction e : exit.phis()) {
             Value v = e.incoming(b);
             if (v != null) e.addIncoming(lookup(copy, v), rest);
         }
         // Join the failed guard and tail before B, so ordinary unrolling
         // still applies to long loops with a negative or oversized seed.
-        if (chain != null || plan != null && !(plan.state.incoming(guard) instanceof Const)) {
+        if (
+            chain != null ||
+            (plan != null && !(plan.state.incoming(guard) instanceof Const))
+        ) {
             BasicBlock slow = f.newBlock(b.name + ".fallback");
             f.blocks.add(f.blocks.indexOf(b), slow);
             guard.terminator().targets.replaceAll(t -> t == b ? slow : t);
@@ -319,8 +531,12 @@ public final class Unroll {
     private static void closeValues(Function f, BasicBlock b, BasicBlock exit) {
         if (f.predecessors().get(exit).size() != 1) return;
         for (Instruction i : b.insts) {
-            List<Instruction> outside = i.users.stream()
-                    .filter(u -> u.block != b && !(u.block == exit && u.op == Op.PHI)).toList();
+            List<Instruction> outside = i.users
+                .stream()
+                .filter(
+                    u -> u.block != b && !(u.block == exit && u.op == Op.PHI)
+                )
+                .toList();
             if (outside.isEmpty()) continue;
             Instruction phi = Instruction.phi(i.ty);
             exit.insert(0, phi);
@@ -329,29 +545,60 @@ public final class Unroll {
         }
     }
 
-    /** Only the final remainder can escape a group. First prove each original
-     * sum exact, then bound the new sum independently. For non-negative values
-     * (s + x % d) % d equals (s + x) % d. Widen if k copies need more bits. */
-    private record Sum(Instruction state, List<Value> terms, boolean wide, boolean once) {}
+    /**
+     * Only the final remainder can escape a group. First prove each original sum
+     * exact, then bound the new sum independently. For non-negative values (s + x %
+     * d) % d equals (s + x) % d. Widen if k copies need more bits.
+     */
+    private record Sum(
+        Instruction state,
+        List<Value> terms,
+        boolean wide,
+        boolean once
+    ) {}
 
-    private static Sum privateSum(Instruction p, Instruction r, Const d, BasicBlock guard, int k) {
+    private static Sum privateSum(
+        Instruction p,
+        Instruction r,
+        Const d,
+        BasicBlock guard,
+        int k
+    ) {
         if (p.users.size() != 1 || r.op(0) == p) return null;
-        if (p.incoming(guard) instanceof Const init && (init.value < 0 || init.value >= d.value)) return null;
-        if (r.users.stream().anyMatch(user -> user.block == p.block && user != p)) return null;
+        if (
+            p.incoming(guard) instanceof Const init &&
+            (init.value < 0 || init.value >= d.value)
+        ) return null;
+        if (
+            r.users
+                .stream()
+                .anyMatch(user -> user.block == p.block && user != p)
+        ) return null;
         List<Value> terms = new ArrayList<>();
-        long original = d.value - 1, increment = 0;
+        long original = d.value - 1,
+            increment = 0;
         Value v = r.op(0);
         while (v != p) {
-            if (!(v instanceof Instruction a) || a.op != Op.ADD || a.users.size() != 1) return null;
+            if (
+                !(v instanceof Instruction a) ||
+                a.op != Op.ADD ||
+                a.users.size() != 1
+            ) return null;
             Value term = a.op(1);
             long high = Bounds.upper(term, 6);
             if (high < 0 || (original += high) > Integer.MAX_VALUE) return null;
-            if (term instanceof Instruction inner && inner.op == Op.SREM && Simplify.same(inner.op(1), d)) {
+            if (
+                term instanceof Instruction inner &&
+                inner.op == Op.SREM &&
+                Simplify.same(inner.op(1), d)
+            ) {
                 term = inner.op(0);
                 high = Bounds.upper(term, 6);
             }
             // Combine the terms of one iteration in i32 before widening.
-            if (high < 0 || (increment += high) > Integer.MAX_VALUE) return null;
+            if (
+                high < 0 || (increment += high) > Integer.MAX_VALUE
+            ) return null;
             terms.add(term);
             v = a.op(0);
         }
@@ -367,47 +614,99 @@ public final class Unroll {
         return append(b, Instruction.select(less, x, sub));
     }
 
-    /** Carry the dividend of x = (a*x + t) % d across a few steps.
-     * We may also carry s += x when only s % d is observed. All other
-     * consumers must see the actual remainder. */
-    private record Chain(Instruction state, Instruction update, Instruction total, int period, long maxSeed) {}
+    /**
+     * Carry the dividend of x = (a*x + t) % d across a few steps. We may also carry
+     * s += x when only s % d is observed. All other consumers must see the actual
+     * remainder.
+     */
+    private record Chain(
+        Instruction state,
+        Instruction update,
+        Instruction total,
+        int period,
+        long maxSeed
+    ) {}
 
-    private static Chain chain(List<Instruction> phis, BasicBlock b, BasicBlock guard, int k) {
+    private static Chain chain(
+        List<Instruction> phis,
+        BasicBlock b,
+        BasicBlock guard,
+        int k
+    ) {
         for (Instruction p : phis) {
-            if (!(p.incoming(b) instanceof Instruction r) || r.block != b || r.op != Op.SREM
-                    || !(r.op(1) instanceof Const d) || d.value < 2 || p.users.size() != 1
-                    || !(r.op(0) instanceof Instruction add) || add.op != Op.ADD || add.users.size() != 1
-                    || !(add.op(0) instanceof Instruction mul) || mul.op != Op.MUL || mul.op(0) != p
-                    || !(mul.op(1) instanceof Const a) || a.value <= 1 || mul.users.size() != 1) continue;
+            if (
+                !(p.incoming(b) instanceof Instruction r) ||
+                r.block != b ||
+                r.op != Op.SREM ||
+                !(r.op(1) instanceof Const d) ||
+                d.value < 2 ||
+                p.users.size() != 1 ||
+                !(r.op(0) instanceof Instruction add) ||
+                add.op != Op.ADD ||
+                add.users.size() != 1 ||
+                !(add.op(0) instanceof Instruction mul) ||
+                mul.op != Op.MUL ||
+                mul.op(0) != p ||
+                !(mul.op(1) instanceof Const a) ||
+                a.value <= 1 ||
+                mul.users.size() != 1
+            ) continue;
             long term = Bounds.upper(add.op(1), 6);
             if (term < 0) continue;
             // Before each retained reduction x < d. Every skipped value
             // must fit even if all k copies contribute it to another sum.
             long high = d.value - 1;
             int period = 0;
-            while (period < k && (high = a.value * high + term) <= Integer.MAX_VALUE) {
+            while (
+                period < k &&
+                (high = a.value * high + term) <= Integer.MAX_VALUE
+            ) {
                 period++;
                 if (k * high + d.value - 1 > Integer.MAX_VALUE) break;
             }
-            if (period < 2 || k * (d.value - 1) + d.value - 1 > Integer.MAX_VALUE) continue;
+            if (
+                period < 2 ||
+                k * (d.value - 1) + d.value - 1 > Integer.MAX_VALUE
+            ) continue;
             Instruction other = null;
             for (Instruction s : phis) {
-                if (!(s.incoming(guard) instanceof Const init) || init.value < 0 || init.value >= d.value
-                        || s.users.size() != 1 || !(s.incoming(b) instanceof Instruction rem)
-                        || rem.block != b || rem.op != Op.SREM || !Simplify.same(rem.op(1), d)
-                        || !(rem.op(0) instanceof Instruction plus) || plus.op != Op.ADD
-                        || plus.op(0) != s || plus.op(1) != r || plus.users.size() != 1
-                        || rem.users.stream().anyMatch(u -> u.block == b && u != s)) continue;
+                if (
+                    !(s.incoming(guard) instanceof Const init) ||
+                    init.value < 0 ||
+                    init.value >= d.value ||
+                    s.users.size() != 1 ||
+                    !(s.incoming(b) instanceof Instruction rem) ||
+                    rem.block != b ||
+                    rem.op != Op.SREM ||
+                    !Simplify.same(rem.op(1), d) ||
+                    !(rem.op(0) instanceof Instruction plus) ||
+                    plus.op != Op.ADD ||
+                    plus.op(0) != s ||
+                    plus.op(1) != r ||
+                    plus.users.size() != 1 ||
+                    rem.users.stream().anyMatch(u -> u.block == b && u != s)
+                ) continue;
                 other = rem;
                 break;
             }
-            return new Chain(p, r, other, period, (Integer.MAX_VALUE - term) / a.value);
+            return new Chain(
+                p,
+                r,
+                other,
+                period,
+                (Integer.MAX_VALUE - term) / a.value
+            );
         }
         return null;
     }
 
     /** |sum| + k * max|term| < d rules out both overflow and a change from %. */
-    private static Instruction within(BasicBlock b, Value allowed, Value sum, long limit) {
+    private static Instruction within(
+        BasicBlock b,
+        Value allowed,
+        Value sum,
+        long limit
+    ) {
         Value low = append(b, Instruction.icmp("sgt", sum, Const.i32(-limit)));
         Value high = append(b, Instruction.icmp("slt", sum, Const.i32(limit)));
         Value inside = append(b, Instruction.binary(Op.AND, low, high));
@@ -415,7 +714,12 @@ public final class Unroll {
     }
 
     /** icmp pred (sext i), lim in i64, appended to block. */
-    private static Instruction test(BasicBlock block, Value i, String pred, Value lim) {
+    private static Instruction test(
+        BasicBlock block,
+        Value i,
+        String pred,
+        Value lim
+    ) {
         Instruction wide = append(block, Instruction.cast(Op.SEXT, i, Ty.I64));
         return append(block, Instruction.icmp(pred, wide, lim));
     }
@@ -431,7 +735,10 @@ public final class Unroll {
 
     private static Instruction cloneWith(Instruction i, Map<Value, Value> map) {
         Instruction c = i.copy();
-        for (int j = 0; j < i.numOps(); j++) c.setOperand(j, lookup(map, i.op(j)));
+        for (int j = 0; j < i.numOps(); j++) c.setOperand(
+            j,
+            lookup(map, i.op(j))
+        );
         return c;
     }
 

@@ -10,28 +10,31 @@ import impl.ir.Value;
 import java.util.ArrayList;
 
 /**
- * Replaces expensive operations by cheap equivalent sequences. clang -O0
- * keeps every sdiv/srem as an idiv instruction (tens of cycles of latency),
- * even for a constant divisor, and calls __spl_pow for every ^.
+ * Replaces expensive operations by cheap equivalent sequences. clang -O0 keeps
+ * every sdiv/srem as an idiv instruction (tens of cycles of latency), even for
+ * a constant divisor, and calls __spl_pow for every ^.
  *
- * Division by a constant d (signed, truncating; Hacker's Delight ch. 10):
- *   |d| = 2^k:  q = (x + ((x >>s 31) >>u (32-k))) >>s k
- *   otherwise:  s = 32 + floor(log2 |d|),  M = floor(2^s / |d|) + 1,
- *               q = ((sext x) * M) >>s s, plus 1 when x < 0.
- * With e = M|d| - 2^s we have 1 <= e <= |d| < 2^(s-31), so e|x| < 2^s for
- * every 32-bit x: the error term never reaches the next integer and q is
- * exactly trunc(x / |d|). The product fits in i64 since M <= 2^32.
- * A negative d negates q; x % d = x - q * |d| (C/LLVM sign rule).
+ * Division by a constant d (signed, truncating; Hacker's Delight ch. 10): |d| =
+ * 2^k: q = (x + ((x >>s 31) >>u (32-k))) >>s k otherwise: s = 32 + floor(log2
+ * |d|), M = floor(2^s / |d|) + 1, q = ((sext x) * M) >>s s, plus 1 when x < 0.
+ * With e = M|d| - 2^s we have 1 <= e <= |d| < 2^(s-31), so e|x| < 2^s for every
+ * 32-bit x: the error term never reaches the next integer and q is exactly
+ * trunc(x / |d|). The product fits in i64 since M <= 2^32. A negative d negates
+ * q; x % d = x - q * |d| (C/LLVM sign rule).
  *
- * Also: x * 2^k -> x << k;  x ^ c (c constant) -> square-and-multiply;
- * 2 ^ x -> (x <u 32) ? 1 << x : 0.
+ * Also: x * 2^k -> x << k; x ^ c (c constant) -> square-and-multiply; 2 ^ x ->
+ * (x <u 32) ? 1 << x : 0.
  */
 public final class StrengthReduce {
+
     private static final int MAX_POW_EXPONENT = 1 << 16;
 
     private StrengthReduce() {}
 
-    /** Share quotients and exploit bounds before unrolling. Lower other divisions afterwards. */
+    /**
+     * Share quotients and exploit bounds before unrolling. Lower other divisions
+     * afterwards.
+     */
     public static boolean run(Function f, boolean divisions) {
         boolean changed = false;
         for (BasicBlock b : f.blocks) {
@@ -56,30 +59,79 @@ public final class StrengthReduce {
         if (i.op == Op.ICMP && (i.pred.equals("sle") || i.pred.equals("sge"))) {
             int side = i.pred.equals("sle") ? 0 : 1;
             Value v = i.op(side);
-            if (i.op(1 - side) instanceof Instruction div && div.op == Op.SDIV
-                    && div.op(1) == v && div.users.size() == 1 && Bounds.counter(v, 1) >= 0) {
+            if (
+                i.op(1 - side) instanceof Instruction div &&
+                div.op == Op.SDIV &&
+                div.op(1) == v &&
+                div.users.size() == 1 &&
+                Bounds.counter(v, 1) >= 0
+            ) {
                 Value wide = emit(i, Instruction.cast(Op.SEXT, v, Ty.I64));
                 Value x = emit(i, Instruction.cast(Op.SEXT, div.op(0), Ty.I64));
-                return emit(i, Instruction.icmp("sle", bin(i, Op.MUL, wide, wide), x));
+                return emit(
+                    i,
+                    Instruction.icmp("sle", bin(i, Op.MUL, wide, wide), x)
+                );
             }
         }
         if (i.ty != Ty.I32) return null;
-        if (!divisions && (i.op == Op.SDIV || i.op == Op.SREM) && i.op(1) instanceof Const d
-                && d.value > 1 && Long.bitCount(d.value) == 1 && Bounds.upper(i.op(0), 6) >= 0) {
-            if (i.op == Op.SREM) return bin(i, Op.AND, i.op(0), Const.i32(d.value - 1));
-            return bin(i, Op.ASHR, i.op(0), Const.i32(Long.numberOfTrailingZeros(d.value)));
+        if (
+            !divisions &&
+            (i.op == Op.SDIV || i.op == Op.SREM) &&
+            i.op(1) instanceof Const d &&
+            d.value > 1 &&
+            Long.bitCount(d.value) == 1 &&
+            Bounds.upper(i.op(0), 6) >= 0
+        ) {
+            if (i.op == Op.SREM) return bin(
+                i,
+                Op.AND,
+                i.op(0),
+                Const.i32(d.value - 1)
+            );
+            return bin(
+                i,
+                Op.ASHR,
+                i.op(0),
+                Const.i32(Long.numberOfTrailingZeros(d.value))
+            );
         }
         // One quotient suffices for both x/d and x%d. GVN merges the two divisions.
-        if (!divisions && i.op == Op.SREM && i.op(0).users.stream().anyMatch(q ->
-                q.op == Op.SDIV && q.block == i.block && Simplify.same(q.op(1), i.op(1)))) {
+        if (
+            !divisions &&
+            i.op == Op.SREM &&
+            i
+                .op(0)
+                .users.stream()
+                .anyMatch(
+                    q ->
+                        q.op == Op.SDIV &&
+                        q.block == i.block &&
+                        Simplify.same(q.op(1), i.op(1))
+                )
+        ) {
             Value q = bin(i, Op.SDIV, i.op(0), i.op(1));
             return bin(i, Op.SUB, i.op(0), bin(i, Op.MUL, q, i.op(1)));
         }
-        if (divisions && (i.op == Op.SDIV || i.op == Op.SREM) && i.op(1) instanceof Const c) {
+        if (
+            divisions &&
+            (i.op == Op.SDIV || i.op == Op.SREM) &&
+            i.op(1) instanceof Const c
+        ) {
             return divide(i, i.op(0), c.value, i.op == Op.SREM);
         }
-        if (i.op == Op.MUL && i.op(1) instanceof Const c && c.value > 1 && Long.bitCount(c.value) == 1) {
-            return bin(i, Op.SHL, i.op(0), Const.i32(Long.numberOfTrailingZeros(c.value)));
+        if (
+            i.op == Op.MUL &&
+            i.op(1) instanceof Const c &&
+            c.value > 1 &&
+            Long.bitCount(c.value) == 1
+        ) {
+            return bin(
+                i,
+                Op.SHL,
+                i.op(0),
+                Const.i32(Long.numberOfTrailingZeros(c.value))
+            );
         }
         if (i.op == Op.CALL && i.callee.name.equals("__spl_pow")) return pow(i);
         return null;
@@ -98,29 +150,59 @@ public final class StrengthReduce {
     static long magnitude(Value v) {
         if (v instanceof Const c) return Math.abs(c.value);
         if (v instanceof Instruction i) {
-            if (i.op == Op.SREM && i.op(1) instanceof Const d && d.value != 0) return Math.abs(d.value) - 1;
-            if (i.op == Op.SELECT && i.op(1) instanceof Instruction a && a.op == Op.SREM
-                    && i.op(2) instanceof Instruction b && b.op == Op.SREM) return Math.max(magnitude(a), magnitude(b));
+            if (
+                i.op == Op.SREM && i.op(1) instanceof Const d && d.value != 0
+            ) return Math.abs(d.value) - 1;
+            if (
+                i.op == Op.SELECT &&
+                i.op(1) instanceof Instruction a &&
+                a.op == Op.SREM &&
+                i.op(2) instanceof Instruction b &&
+                b.op == Op.SREM
+            ) return Math.max(magnitude(a), magnitude(b));
             if (i.op == Op.SEXT && i.op(0).ty == Ty.I8) return 128;
             if (i.op == Op.ZEXT && i.op(0).ty == Ty.I8) return 255;
         }
         return 1L << 31;
     }
 
-    private static Value divide(Instruction at, Value x, long d, boolean remainder) {
+    private static Value divide(
+        Instruction at,
+        Value x,
+        long d,
+        boolean remainder
+    ) {
         if (d == 0 || d == Integer.MIN_VALUE || d == 1 || d == -1) return null;
         long abs = Math.abs(d);
         // For m = |d| and |v| < 2m, reduce either v or v+m. With the bias,
         // any negative v needs +m. Without it only v <= -m does.
-        boolean biasedSum = x instanceof Instruction add && add.op == Op.ADD && Simplify.isConst(add.op(1), abs)
-                && 3 * abs <= Integer.MAX_VALUE && add.op(0) instanceof Instruction a && (a.op == Op.ADD || a.op == Op.SUB);
+        boolean biasedSum =
+            x instanceof Instruction add &&
+            add.op == Op.ADD &&
+            Simplify.isConst(add.op(1), abs) &&
+            3 * abs <= Integer.MAX_VALUE &&
+            add.op(0) instanceof Instruction a &&
+            (a.op == Op.ADD || a.op == Op.SUB);
         Value v = biasedSum ? ((Instruction) x).op(0) : x;
-        if (remainder && v instanceof Instruction a && (a.op == Op.ADD || a.op == Op.SUB)
-                && magnitude(a.op(0)) + magnitude(a.op(1)) < 2 * abs) {
+        if (
+            remainder &&
+            v instanceof Instruction a &&
+            (a.op == Op.ADD || a.op == Op.SUB) &&
+            magnitude(a.op(0)) + magnitude(a.op(1)) < 2 * abs
+        ) {
             Value high = emit(at, Instruction.icmp("sge", v, Const.i32(abs)));
-            Value low = emit(at, Instruction.icmp("sle", v, Const.i32(biasedSum ? -1 : -abs)));
-            Value up = emit(at, Instruction.select(low, bin(at, Op.ADD, v, Const.i32(abs)), v));
-            return emit(at, Instruction.select(high, bin(at, Op.SUB, v, Const.i32(abs)), up));
+            Value low = emit(
+                at,
+                Instruction.icmp("sle", v, Const.i32(biasedSum ? -1 : -abs))
+            );
+            Value up = emit(
+                at,
+                Instruction.select(low, bin(at, Op.ADD, v, Const.i32(abs)), v)
+            );
+            return emit(
+                at,
+                Instruction.select(high, bin(at, Op.SUB, v, Const.i32(abs)), up)
+            );
         }
         Value q;
         if (Long.bitCount(abs) == 1) {
@@ -140,10 +222,16 @@ public final class StrengthReduce {
             // If x = a*c + b fits in i32, fold c into the magic multiplier.
             // The two products are independent, and their sum equals x*M in i64.
             Value product;
-            if (x instanceof Instruction add && add.op == Op.ADD
-                    && add.op(0) instanceof Instruction mul && mul.op == Op.MUL
-                    && mul.op(1) instanceof Const c
-                    && magnitude(mul.op(0)) * Math.abs(c.value) + magnitude(add.op(1)) <= Integer.MAX_VALUE) {
+            if (
+                x instanceof Instruction add &&
+                add.op == Op.ADD &&
+                add.op(0) instanceof Instruction mul &&
+                mul.op == Op.MUL &&
+                mul.op(1) instanceof Const c &&
+                magnitude(mul.op(0)) * Math.abs(c.value) +
+                    magnitude(add.op(1)) <=
+                    Integer.MAX_VALUE
+            ) {
                 Value left = scaled(at, mul.op(0), c.value * magic);
                 product = bin(at, Op.ADD, left, scaled(at, add.op(1), magic));
             } else {
@@ -157,7 +245,12 @@ public final class StrengthReduce {
                 // parallel with the multiply, even for a negative dividend.
                 Value correction = bin(at, Op.AND, sign, Const.i32(-abs));
                 Value adjusted = bin(at, Op.ADD, x, correction);
-                return bin(at, Op.SUB, adjusted, bin(at, Op.MUL, low, Const.i32(abs)));
+                return bin(
+                    at,
+                    Op.SUB,
+                    adjusted,
+                    bin(at, Op.MUL, low, Const.i32(abs))
+                );
             }
             q = bin(at, Op.SUB, low, sign);
         }
@@ -179,7 +272,8 @@ public final class StrengthReduce {
             Value result = null;
             Value square = base;
             while (true) {
-                if ((e & 1) != 0) result = result == null ? square : bin(at, Op.MUL, result, square);
+                if ((e & 1) != 0) result =
+                    result == null ? square : bin(at, Op.MUL, result, square);
                 e >>= 1;
                 if (e == 0) break;
                 square = bin(at, Op.MUL, square, square);
@@ -188,7 +282,10 @@ public final class StrengthReduce {
         }
         if (base instanceof Const b && b.value == 2) {
             Value exponent = at.op(1);
-            Value inRange = emit(at, Instruction.icmp("ult", exponent, Const.i32(32)));
+            Value inRange = emit(
+                at,
+                Instruction.icmp("ult", exponent, Const.i32(32))
+            );
             Value shifted = bin(at, Op.SHL, Const.i32(1), exponent);
             return emit(at, Instruction.select(inRange, shifted, Const.i32(0)));
         }

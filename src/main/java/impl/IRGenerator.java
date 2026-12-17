@@ -30,6 +30,7 @@ import java.util.List;
  * main0), so they can never collide with runtime or C library symbols.
  */
 public class IRGenerator extends SplcBaseVisitor<Void> {
+
     private TypeTable types;
     private Scope globals;
     private Module module;
@@ -38,19 +39,23 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
     /**
      * The ONLY required interface for the fixed framework.
      *
-     * Safety net: should the optimizer fail on some program (an exception,
-     * or IR that LLVM's verifier rejects), the unoptimized translation is
-     * returned instead, so a defect in an optimization costs speed, not
-     * correctness. SPL_NO_OPT=1 always gives the unoptimized IR (debugging).
+     * Safety net: should the optimizer fail on some program (an exception, or IR
+     * that LLVM's verifier rejects), the unoptimized translation is returned
+     * instead, so a defect in an optimization costs speed, not correctness.
+     * SPL_NO_OPT=1 always gives the unoptimized IR (debugging).
      */
     public String generate(Splc.ProgramContext tree) {
         if (System.getenv("SPL_NO_OPT") == null) {
             try {
                 String optimized = translate(tree, true);
                 if (Verifier.accepts(optimized)) return optimized;
-                System.err.println("optimized IR rejected by the verifier, using unoptimized IR");
+                System.err.println(
+                    "optimized IR rejected by the verifier, using unoptimized IR"
+                );
             } catch (RuntimeException | StackOverflowError e) {
-                System.err.println("optimizer failed, using unoptimized IR: " + e);
+                System.err.println(
+                    "optimizer failed, using unoptimized IR: " + e
+                );
             }
         }
         return translate(tree, false);
@@ -87,7 +92,11 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
         Splc.VariableDeclContext declaration = ctx.variableDecl();
         String name = declaration.Identifier().getText();
         SplType type = types.declaredType(declaration);
-        Global global = new Global("spl." + name, type.llvm(), type.isAggregate() ? "zeroinitializer" : "0");
+        Global global = new Global(
+            "spl." + name,
+            type.llvm(),
+            type.isAggregate() ? "zeroinitializer" : "0"
+        );
         module.globals.add(global);
         globals.define(new Symbol.Variable(name, type, global));
         return null;
@@ -98,15 +107,27 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
         String name = ctx.Identifier().getText();
         List<SplType> parameterTypes = new ArrayList<>();
         if (ctx.parameterList() != null) {
-            for (Splc.ParameterContext parameter : ctx.parameterList().parameter()) {
-                parameterTypes.add(types.declaredType(parameter.variableDecl()));
+            for (Splc.ParameterContext parameter : ctx
+                .parameterList()
+                .parameter()) {
+                parameterTypes.add(
+                    types.declaredType(parameter.variableDecl())
+                );
             }
         }
         SplType returnType = types.baseType(ctx.type());
-        Function ir = new Function(name.equals("main0") ? "main0" : "spl." + name,
-                returnType.isAggregate() ? Ty.VOID : Ty.I32, false);
+        Function ir = new Function(
+            name.equals("main0") ? "main0" : "spl." + name,
+            returnType.isAggregate() ? Ty.VOID : Ty.I32,
+            false
+        );
         module.functions.add(ir);
-        Symbol.Function function = new Symbol.Function(name, returnType, parameterTypes, ir);
+        Symbol.Function function = new Symbol.Function(
+            name,
+            returnType,
+            parameterTypes,
+            ir
+        );
         globals.define(function);
         new FunctionGenerator(types, globals, function, runtime).generate(ctx);
         return null;

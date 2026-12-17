@@ -8,6 +8,7 @@ import java.util.Map;
  * outer one; two variables with the same SPL name bind to different storage.
  */
 public final class Scope {
+
     private final Scope parent;
     private final Map<String, Symbol> symbols = new HashMap<>();
 

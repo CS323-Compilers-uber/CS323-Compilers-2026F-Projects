@@ -6,16 +6,37 @@ import java.util.List;
 
 /**
  * One LLVM instruction. Operands live in ops; branch successors and phi
- * incoming blocks live in targets (for a phi, targets.get(i) is the block
- * that ops.get(i) comes from).
+ * incoming blocks live in targets (for a phi, targets.get(i) is the block that
+ * ops.get(i) comes from).
  */
 public final class Instruction extends Value {
+
     public enum Op {
-        ADD("add"), SUB("sub"), MUL("mul"), SDIV("sdiv"), SREM("srem"),
-        SHL("shl"), ASHR("ashr"), LSHR("lshr"), AND("and"), OR("or"), XOR("xor"),
-        ICMP("icmp"), ZEXT("zext"), SEXT("sext"), TRUNC("trunc"), SELECT("select"), PHI("phi"),
-        ALLOCA("alloca"), LOAD("load"), STORE("store"), GEP("getelementptr"), CALL("call"),
-        BR("br"), CONDBR("br"), RET("ret"),
+        ADD("add"),
+        SUB("sub"),
+        MUL("mul"),
+        SDIV("sdiv"),
+        SREM("srem"),
+        SHL("shl"),
+        ASHR("ashr"),
+        LSHR("lshr"),
+        AND("and"),
+        OR("or"),
+        XOR("xor"),
+        ICMP("icmp"),
+        ZEXT("zext"),
+        SEXT("sext"),
+        TRUNC("trunc"),
+        SELECT("select"),
+        PHI("phi"),
+        ALLOCA("alloca"),
+        LOAD("load"),
+        STORE("store"),
+        GEP("getelementptr"),
+        CALL("call"),
+        BR("br"),
+        CONDBR("br"),
+        RET("ret"),
         /** Pure LLVM text with several lines (vector code); see kernel. */
         KERNEL("kernel");
 
@@ -38,7 +59,13 @@ public final class Instruction extends Value {
         }
 
         public boolean isCommutative() {
-            return this == ADD || this == MUL || this == AND || this == OR || this == XOR;
+            return (
+                this == ADD ||
+                this == MUL ||
+                this == AND ||
+                this == OR ||
+                this == XOR
+            );
         }
     }
 
@@ -51,8 +78,8 @@ public final class Instruction extends Value {
     public String typeText;
     public Function callee;
     /**
-     * Lines of a KERNEL: operand k is written {k}, the result %=, and local
-     * values %.name (printed with the result's name as prefix).
+     * Lines of a KERNEL: operand k is written {k}, the result %=, and local values
+     * %.name (printed with the result's name as prefix).
      */
     public String kernel;
     public BasicBlock block;
@@ -105,7 +132,9 @@ public final class Instruction extends Value {
         ops.clear();
     }
 
-    /** Unlinks the instruction from its block and from the users of its operands. */
+    /**
+     * Unlinks the instruction from its block and from the users of its operands.
+     */
     public void erase() {
         dropOperands();
         if (block != null) block.insts.remove(this);
@@ -148,8 +177,14 @@ public final class Instruction extends Value {
 
     /** Result depends only on the operands (no memory, no control flow). */
     public boolean isPureValue() {
-        return op.isBinary() || op.isCast() || op == Op.ICMP || op == Op.SELECT || op == Op.GEP
-                || (op == Op.CALL && callee.pure);
+        return (
+            op.isBinary() ||
+            op.isCast() ||
+            op == Op.ICMP ||
+            op == Op.SELECT ||
+            op == Op.GEP ||
+            (op == Op.CALL && callee.pure)
+        );
     }
 
     // ------------------------------------------------------------ factories
@@ -206,7 +241,11 @@ public final class Instruction extends Value {
         return i;
     }
 
-    public static Instruction gep(String typeText, Value base, List<Value> indices) {
+    public static Instruction gep(
+        String typeText,
+        Value base,
+        List<Value> indices
+    ) {
         Instruction i = new Instruction(Op.GEP, Ty.PTR);
         i.typeText = typeText;
         i.addOperand(base);
@@ -227,7 +266,11 @@ public final class Instruction extends Value {
         return i;
     }
 
-    public static Instruction condbr(Value c, BasicBlock ifTrue, BasicBlock ifFalse) {
+    public static Instruction condbr(
+        Value c,
+        BasicBlock ifTrue,
+        BasicBlock ifFalse
+    ) {
         Instruction i = new Instruction(Op.CONDBR, Ty.VOID);
         i.addOperand(c);
         i.targets.add(ifTrue);
@@ -248,7 +291,10 @@ public final class Instruction extends Value {
         return i;
     }
 
-    /** A copy with the same operands; the caller remaps operands and targets as needed. */
+    /**
+     * A copy with the same operands; the caller remaps operands and targets as
+     * needed.
+     */
     public Instruction copy() {
         Instruction c = new Instruction(op, ty);
         c.pred = pred;

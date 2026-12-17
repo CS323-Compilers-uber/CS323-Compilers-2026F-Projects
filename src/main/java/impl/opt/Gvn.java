@@ -19,16 +19,17 @@ import java.util.Map;
  *
  * Pure instructions (arithmetic, compares, casts, address computations) are
  * keyed by opcode and operands; an instruction equal to one in a dominating
- * position is replaced by it. The table is scoped: entries made in a block
- * are visible only in the blocks it dominates.
+ * position is replaced by it. The table is scoped: entries made in a block are
+ * visible only in the blocks it dominates.
  *
- * Loads: within a block, a load from an address that was loaded from or
- * stored to before, with no possibly-aliasing store or call in between,
- * reuses that value. The known contents flow into a child of the dominator
- * tree only when the child's single predecessor is its parent, so no other
- * path can have changed memory.
+ * Loads: within a block, a load from an address that was loaded from or stored
+ * to before, with no possibly-aliasing store or call in between, reuses that
+ * value. The known contents flow into a child of the dominator tree only when
+ * the child's single predecessor is its parent, so no other path can have
+ * changed memory.
  */
 public final class Gvn {
+
     private final DomTree dom;
     private final Map<List<Object>, Instruction> table = new HashMap<>();
 
@@ -47,14 +48,25 @@ public final class Gvn {
 
     static List<Object> key(Instruction i) {
         List<Object> k = new ArrayList<>();
-        java.util.Collections.addAll(k, i.op, i.ty, i.pred, i.typeText, i.callee);
+        java.util.Collections.addAll(
+            k,
+            i.op,
+            i.ty,
+            i.pred,
+            i.typeText,
+            i.callee
+        );
         for (Value v : i.operands()) k.add(operandKey(v));
         return k;
     }
 
     private void walk() {
         // An exit frame undoes just the entries added in this block.
-        record Frame(BasicBlock block, Map<Value, Value> memory, List<List<Object>> undo) {}
+        record Frame(
+            BasicBlock block,
+            Map<Value, Value> memory,
+            List<List<Object>> undo
+        ) {}
         Deque<Frame> stack = new ArrayDeque<>();
         stack.push(new Frame(dom.function.entry(), new HashMap<>(), null));
         while (!stack.isEmpty()) {
@@ -70,19 +82,35 @@ public final class Gvn {
             for (BasicBlock c : dom.children(b)) {
                 List<BasicBlock> ps = dom.preds.get(c);
                 boolean single = ps.size() == 1 && ps.get(0) == b;
-                stack.push(new Frame(c, single ? new HashMap<>(frame.memory()) : new HashMap<>(), null));
+                stack.push(
+                    new Frame(
+                        c,
+                        single
+                            ? new HashMap<>(frame.memory())
+                            : new HashMap<>(),
+                        null
+                    )
+                );
             }
         }
     }
 
-    private void visit(BasicBlock b, Map<Value, Value> memory, List<List<Object>> added) {
+    private void visit(
+        BasicBlock b,
+        Map<Value, Value> memory,
+        List<List<Object>> added
+    ) {
         // Keep store addresses local to call-containing blocks to limit spills.
         boolean calls = b.insts.stream().anyMatch(u -> u.op == Op.CALL);
         Instruction lastStore = null;
         for (Instruction i : new ArrayList<>(b.insts)) {
             if (i.isPureValue()) {
                 List<Object> k = key(i);
-                if (calls && i.op == Op.GEP && i.users.stream().anyMatch(u -> u.op == Op.STORE)) k.add(b);
+                if (
+                    calls &&
+                    i.op == Op.GEP &&
+                    i.users.stream().anyMatch(u -> u.op == Op.STORE)
+                ) k.add(b);
                 Instruction existing = table.get(k);
                 if (existing != null) {
                     i.replaceAllUsesWith(existing);
@@ -97,12 +125,19 @@ public final class Gvn {
                     i.replaceAllUsesWith(known);
                     i.erase();
                 } else {
-                    if (lastStore != null && Alias.mayAlias(lastStore.op(1), i.op(0))) lastStore = null;
+                    if (
+                        lastStore != null &&
+                        Alias.mayAlias(lastStore.op(1), i.op(0))
+                    ) lastStore = null;
                     memory.put(i.op(0), i);
                 }
             } else if (i.op == Op.STORE) {
                 // A real read that may overlap, or any call, ends this opportunity.
-                if (lastStore != null && lastStore.op(1) == i.op(1) && lastStore.op(0).ty == i.op(0).ty) {
+                if (
+                    lastStore != null &&
+                    lastStore.op(1) == i.op(1) &&
+                    lastStore.op(0).ty == i.op(0).ty
+                ) {
                     lastStore.erase();
                 }
                 lastStore = i;

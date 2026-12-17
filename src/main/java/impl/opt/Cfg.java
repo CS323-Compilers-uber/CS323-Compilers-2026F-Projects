@@ -16,14 +16,13 @@ import java.util.Set;
 /**
  * Control-flow cleanup. Under clang -O0 every value live across a block
  * boundary is spilled to the stack and reloaded, so fewer, larger blocks are
- * directly cheaper:
- * - a branch on a constant becomes a jump; a branch whose two targets are
- *   the same block becomes a jump;
- * - unreachable blocks are deleted;
- * - a block with a single predecessor that jumps to it is merged into it;
- * - an empty block that only jumps on is bypassed.
+ * directly cheaper: - a branch on a constant becomes a jump; a branch whose two
+ * targets are the same block becomes a jump; - unreachable blocks are deleted;
+ * - a block with a single predecessor that jumps to it is merged into it; - an
+ * empty block that only jumps on is bypassed.
  */
 public final class Cfg {
+
     private Cfg() {}
 
     public static void simplify(Function f) {
@@ -36,7 +35,10 @@ public final class Cfg {
         }
     }
 
-    /** Replaces the terminator of b by a jump to target; phis of dropped successors lose b's entry. */
+    /**
+     * Replaces the terminator of b by a jump to target; phis of dropped successors
+     * lose b's entry.
+     */
     static void jumpTo(BasicBlock b, BasicBlock target) {
         Instruction term = b.terminator();
         boolean kept = false;
@@ -78,7 +80,10 @@ public final class Cfg {
             }
         }
         if (reachable.size() == f.blocks.size()) return false;
-        List<BasicBlock> dead = f.blocks.stream().filter(b -> !reachable.contains(b)).toList();
+        List<BasicBlock> dead = f.blocks
+            .stream()
+            .filter(b -> !reachable.contains(b))
+            .toList();
         for (BasicBlock b : dead) {
             for (BasicBlock s : b.successors()) {
                 if (reachable.contains(s)) {

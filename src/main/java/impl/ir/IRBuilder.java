@@ -9,14 +9,15 @@ import java.util.List;
  * All allocas are collected at the top of the entry block, so a local declared
  * inside a loop does not grow the stack on every iteration.
  *
- * The builder tracks whether the current block already ends with a
- * terminator, which keeps every block well formed:
- * - starting a new block closes an open block with a fall-through br;
- * - an unconditional jump is dropped after a terminator (e.g. after return);
- * - an instruction emitted after a terminator (dead code after return) first
- *   opens a fresh block with no predecessors, removed later by the optimizer.
+ * The builder tracks whether the current block already ends with a terminator,
+ * which keeps every block well formed: - starting a new block closes an open
+ * block with a fall-through br; - an unconditional jump is dropped after a
+ * terminator (e.g. after return); - an instruction emitted after a terminator
+ * (dead code after return) first opens a fresh block with no predecessors,
+ * removed later by the optimizer.
  */
 public final class IRBuilder {
+
     private final Function function;
     private final Runtime runtime;
     private final BasicBlock entry;
@@ -117,11 +118,27 @@ public final class IRBuilder {
     }
 
     public void zero(Value address, long size) {
-        call(runtime.memset(), List.of(address, Const.of(Ty.I8, 0), Const.of(Ty.I64, size), Const.i1(false)));
+        call(
+            runtime.memset(),
+            List.of(
+                address,
+                Const.of(Ty.I8, 0),
+                Const.of(Ty.I64, size),
+                Const.i1(false)
+            )
+        );
     }
 
     /** memmove rather than memcpy: a = a copies a struct onto itself. */
     public void copy(Value destination, Value source, long size) {
-        call(runtime.memmove(), List.of(destination, source, Const.of(Ty.I64, size), Const.i1(false)));
+        call(
+            runtime.memmove(),
+            List.of(
+                destination,
+                source,
+                Const.of(Ty.I64, size),
+                Const.i1(false)
+            )
+        );
     }
 }

@@ -14,17 +14,16 @@ import java.util.List;
  * GEPs (each "gep T, base, 0, k") over a root object: a global, an alloca of
  * this function, or a pointer parameter (an array or struct of the caller).
  *
- * - Distinct globals/allocas never overlap.
- * - A pointer parameter never points into this function's own allocas (they
- *   did not exist when the call was made), but may point to any global.
- * - Over the same root, two paths that step through the same types and
- *   whose indices are constants that differ at some level (different struct
- *   fields, a[0] vs a[1]) do not overlap.
- * - Identical paths except for one pair of indices i+c and i+k with
- *   different offsets also name separate elements (see OffsetGeps).
- * Anything else may overlap.
+ * - Distinct globals/allocas never overlap. - A pointer parameter never points
+ * into this function's own allocas (they did not exist when the call was made),
+ * but may point to any global. - Over the same root, two paths that step
+ * through the same types and whose indices are constants that differ at some
+ * level (different struct fields, a[0] vs a[1]) do not overlap. - Identical
+ * paths except for one pair of indices i+c and i+k with different offsets also
+ * name separate elements (see OffsetGeps). Anything else may overlap.
  */
 public final class Alias {
+
     private Alias() {}
 
     public static Value root(Value v) {
@@ -32,16 +31,25 @@ public final class Alias {
         return v;
     }
 
-    /** The GEPs below the root, outermost first; null if one is not of the shape "gep T, p, 0, k". */
+    /**
+     * The GEPs below the root, outermost first; null if one is not of the shape
+     * "gep T, p, 0, k".
+     */
     static List<Instruction> path(Value v) {
         List<Instruction> reversed = new ArrayList<>();
         while (v instanceof Instruction i && i.op == Op.GEP) {
-            if (i.numOps() != 3 || !(i.op(1) instanceof Const zero) || zero.value != 0) return null;
+            if (
+                i.numOps() != 3 ||
+                !(i.op(1) instanceof Const zero) ||
+                zero.value != 0
+            ) return null;
             reversed.add(i);
             v = i.op(0);
         }
         List<Instruction> path = new ArrayList<>();
-        for (int k = reversed.size() - 1; k >= 0; k--) path.add(reversed.get(k));
+        for (int k = reversed.size() - 1; k >= 0; k--) path.add(
+            reversed.get(k)
+        );
         return path;
     }
 
@@ -71,7 +79,11 @@ public final class Alias {
             // Indices are comparable only when they step through the same type
             // (a struct seen as [n x i32] words has different index meanings).
             if (!a.get(k).typeText.equals(b.get(k).typeText)) return true;
-            if (a.get(k).op(2) instanceof Const x && b.get(k).op(2) instanceof Const y && x.value != y.value) {
+            if (
+                a.get(k).op(2) instanceof Const x &&
+                b.get(k).op(2) instanceof Const y &&
+                x.value != y.value
+            ) {
                 return false;
             }
         }

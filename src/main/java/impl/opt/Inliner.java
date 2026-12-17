@@ -7,14 +7,17 @@ import impl.ir.Instruction.Op;
 import impl.ir.Module;
 import impl.ir.Ty;
 import impl.ir.Value;
-import java.util.LinkedHashMap;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** SPL declares callees before callers. Inline small functions bottom-up.
- * For recursion, copy all sites from the same snapshot before changing any. */
+/**
+ * SPL declares callees before callers. Inline small functions bottom-up. For
+ * recursion, copy all sites from the same snapshot before changing any.
+ */
 public final class Inliner {
+
     private Inliner() {}
 
     public static void run(Module module) {
@@ -22,35 +25,83 @@ public final class Inliner {
             for (Instruction call : calls(f)) {
                 Function g = call.callee;
                 // Include small branching helpers without loop-carried values.
-                if (f == g || g.name.equals("main0") || g.blocks.size() > 5
-                        || g.blocks.stream().anyMatch(b -> !b.phis().isEmpty())
-                        || g.instructionCount() > 60 || f.instructionCount() > 4000) continue;
-                if (calls(g).stream().noneMatch(i -> i.callee == g)) inline(f, call, copy(f, call));
+                if (
+                    f == g ||
+                    g.name.equals("main0") ||
+                    g.blocks.size() > 5 ||
+                    g.blocks.stream().anyMatch(b -> !b.phis().isEmpty()) ||
+                    g.instructionCount() > 60 ||
+                    f.instructionCount() > 4000
+                ) continue;
+                if (
+                    calls(g)
+                        .stream()
+                        .noneMatch(i -> i.callee == g)
+                ) inline(f, call, copy(f, call));
             }
         }
         for (Function f : module.functions) {
             // Do not multiply local array space in a recursive frame.
-            if (f.name.equals("main0") || f.params.size() > 2
-                    || f.entry().insts.stream().anyMatch(i -> i.op == Op.ALLOCA)) continue;
+            if (
+                f.name.equals("main0") ||
+                f.params.size() > 2 ||
+                f
+                    .entry()
+                    .insts.stream()
+                    .anyMatch(i -> i.op == Op.ALLOCA)
+            ) continue;
             // Allow a third doubling only when there is one recursive site.
-            for (int round = 0; round < 3 && f.instructionCount() <= 120; round++) {
-                List<Instruction> sites = calls(f).stream().filter(i -> i.callee == f).toList();
-                if (sites.isEmpty() || sites.size() > 4 || (round == 2 && sites.size() > 1)) break;
-                List<List<BasicBlock>> bodies = sites.stream().map(site -> copy(f, site)).toList();
-                for (int k = 0; k < sites.size(); k++) inline(f, sites.get(k), bodies.get(k));
+            for (
+                int round = 0;
+                round < 3 && f.instructionCount() <= 120;
+                round++
+            ) {
+                List<Instruction> sites = calls(f)
+                    .stream()
+                    .filter(i -> i.callee == f)
+                    .toList();
+                if (
+                    sites.isEmpty() ||
+                    sites.size() > 4 ||
+                    (round == 2 && sites.size() > 1)
+                ) break;
+                List<List<BasicBlock>> bodies = sites
+                    .stream()
+                    .map(site -> copy(f, site))
+                    .toList();
+                for (int k = 0; k < sites.size(); k++) inline(
+                    f,
+                    sites.get(k),
+                    bodies.get(k)
+                );
             }
             // Branching recursion: check the base case before the next call.
-            List<Instruction> pending = calls(f).stream().filter(i -> i.callee == f).toList();
+            List<Instruction> pending = calls(f)
+                .stream()
+                .filter(i -> i.callee == f)
+                .toList();
             BasicBlock entry = f.entry();
-            if (f.params.size() != 1 || f.retTy != Ty.I32 || pending.size() < 2 || pending.size() > 16
-                    || entry.insts.size() != 2
-                    || entry.insts.get(0).op != Op.ICMP || entry.terminator().op != Op.CONDBR
-                    || entry.terminator().op(0) != entry.insts.get(0)) continue;
+            if (
+                f.params.size() != 1 ||
+                f.retTy != Ty.I32 ||
+                pending.size() < 2 ||
+                pending.size() > 16 ||
+                entry.insts.size() != 2 ||
+                entry.insts.get(0).op != Op.ICMP ||
+                entry.terminator().op != Op.CONDBR ||
+                entry.terminator().op(0) != entry.insts.get(0)
+            ) continue;
             BasicBlock base = entry.successors().get(0);
-            if (base.insts.size() != 1 || base.terminator().op != Op.RET) continue;
+            if (
+                base.insts.size() != 1 || base.terminator().op != Op.RET
+            ) continue;
             for (Instruction call : pending) {
-                BasicBlock check = f.newBlock("test"), leaf = f.newBlock("base"), recurse = f.newBlock("recur");
-                Instruction cmp = entry.insts.get(0).copy(), ret = base.terminator().copy(), next = call.copy();
+                BasicBlock check = f.newBlock("test"),
+                    leaf = f.newBlock("base"),
+                    recurse = f.newBlock("recur");
+                Instruction cmp = entry.insts.get(0).copy(),
+                    ret = base.terminator().copy(),
+                    next = call.copy();
                 cmp.replaceOperand(f.params.get(0), call.op(0));
                 ret.replaceOperand(f.params.get(0), call.op(0));
                 check.append(cmp);
@@ -64,16 +115,24 @@ public final class Inliner {
     }
 
     private static List<Instruction> calls(Function f) {
-        return f.blocks.stream().flatMap(b -> b.insts.stream())
-                .filter(i -> i.op == Op.CALL && !i.callee.external).toList();
+        return f.blocks
+            .stream()
+            .flatMap(b -> b.insts.stream())
+            .filter(i -> i.op == Op.CALL && !i.callee.external)
+            .toList();
     }
 
-    /** Clone all definitions first, then reconnect uses (including phi backedges). */
+    /**
+     * Clone all definitions first, then reconnect uses (including phi backedges).
+     */
     private static List<BasicBlock> copy(Function caller, Instruction call) {
         Function g = call.callee;
         Map<Value, Value> values = new HashMap<>();
         Map<BasicBlock, BasicBlock> blocks = new LinkedHashMap<>();
-        for (int k = 0; k < g.params.size(); k++) values.put(g.params.get(k), call.op(k));
+        for (int k = 0; k < g.params.size(); k++) values.put(
+            g.params.get(k),
+            call.op(k)
+        );
         for (BasicBlock b : g.blocks) {
             BasicBlock c = caller.newBlock(g.name + "." + b.name);
             blocks.put(b, c);
@@ -87,7 +146,10 @@ public final class Inliner {
         }
         for (BasicBlock b : blocks.values()) {
             for (Instruction i : b.insts) {
-                for (int k = 0; k < i.numOps(); k++) i.setOperand(k, values.getOrDefault(i.op(k), i.op(k)));
+                for (int k = 0; k < i.numOps(); k++) i.setOperand(
+                    k,
+                    values.getOrDefault(i.op(k), i.op(k))
+                );
                 i.targets.replaceAll(blocks::get);
             }
         }
@@ -95,25 +157,39 @@ public final class Inliner {
     }
 
     /** Split at the call. Each return jumps to rest and supplies its result. */
-    private static void inline(Function f, Instruction call, List<BasicBlock> body) {
+    private static void inline(
+        Function f,
+        Instruction call,
+        List<BasicBlock> body
+    ) {
         BasicBlock site = call.block;
         int pos = f.blocks.indexOf(site) + 1;
         f.blocks.addAll(pos, body);
         // For return self(...), the copy can return directly to the caller.
-        if (call.callee == f && call.ty != Ty.VOID && site.insts.indexOf(call) == site.insts.size() - 2
-                && site.terminator().op == Op.RET && site.terminator().op(0) == call) {
+        if (
+            call.callee == f &&
+            call.ty != Ty.VOID &&
+            site.insts.indexOf(call) == site.insts.size() - 2 &&
+            site.terminator().op == Op.RET &&
+            site.terminator().op(0) == call
+        ) {
             site.terminator().erase();
             call.erase();
             site.append(Instruction.br(body.get(0)));
             return;
         }
         BasicBlock rest = f.newBlock("cont");
-        List<Instruction> tail = site.insts.subList(site.insts.indexOf(call) + 1, site.insts.size());
+        List<Instruction> tail = site.insts.subList(
+            site.insts.indexOf(call) + 1,
+            site.insts.size()
+        );
         for (Instruction i : tail) rest.append(i);
         tail.clear();
-        for (BasicBlock s : rest.successors()) s.replacePhiIncomingBlock(site, rest);
+        for (BasicBlock s : rest.successors())
+            s.replacePhiIncomingBlock(site, rest);
 
-        Instruction result = call.ty == Ty.VOID ? null : Instruction.phi(call.ty);
+        Instruction result =
+            call.ty == Ty.VOID ? null : Instruction.phi(call.ty);
         for (BasicBlock b : body) {
             Instruction ret = b.terminator();
             if (ret.op != Op.RET) continue;

@@ -12,17 +12,23 @@ import java.util.concurrent.TimeUnit;
  * returned; no LLVM transformation is involved.
  */
 final class Verifier {
+
     private Verifier() {}
 
-    /** False only if the verifier ran and rejected the module; true if it cannot be run. */
+    /**
+     * False only if the verifier ran and rejected the module; true if it cannot be
+     * run.
+     */
     static boolean accepts(String ir) {
         String opt = System.getenv().getOrDefault("P6_OPT", "opt-19");
         Process p;
         try {
-            p = new ProcessBuilder(List.of(opt, "-passes=verify", "-disable-output"))
-                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
-                    .redirectError(ProcessBuilder.Redirect.DISCARD)
-                    .start();
+            p = new ProcessBuilder(
+                List.of(opt, "-passes=verify", "-disable-output")
+            )
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start();
         } catch (IOException e) {
             return true;
         }

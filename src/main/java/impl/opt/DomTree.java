@@ -17,6 +17,7 @@ import java.util.Set;
  * until it no longer changes.
  */
 public final class DomTree {
+
     public final Function function;
     public final List<BasicBlock> rpo = new ArrayList<>();
     public final Map<BasicBlock, List<BasicBlock>> preds;
@@ -81,7 +82,9 @@ public final class DomTree {
             }
         }
         for (BasicBlock b : rpo) children.put(b, new ArrayList<>());
-        for (int i = 1; i < rpo.size(); i++) children.get(idom.get(rpo.get(i))).add(rpo.get(i));
+        for (int i = 1; i < rpo.size(); i++) children
+            .get(idom.get(rpo.get(i)))
+            .add(rpo.get(i));
     }
 
     private BasicBlock intersect(BasicBlock a, BasicBlock b) {

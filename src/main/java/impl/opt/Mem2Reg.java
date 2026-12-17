@@ -20,16 +20,17 @@ import java.util.Set;
  * Promotes int locals from memory to SSA values (Cytron et al.).
  *
  * An alloca of i32 whose address is only loaded from and stored to (never
- * passed on) is promotable. Phis are placed at the iterated dominance
- * frontier of the blocks that store to it; a walk over the dominator tree
- * then replaces every load by the value of the nearest preceding store and
- * fills in the phi operands. The value before any store is 0, which is what
- * SPL's zero-initialization would give anyway (and every load in a valid SPL
- * program follows the declaration's own store).
+ * passed on) is promotable. Phis are placed at the iterated dominance frontier
+ * of the blocks that store to it; a walk over the dominator tree then replaces
+ * every load by the value of the nearest preceding store and fills in the phi
+ * operands. The value before any store is 0, which is what SPL's
+ * zero-initialization would give anyway (and every load in a valid SPL program
+ * follows the declaration's own store).
  *
  * Requires: no unreachable blocks.
  */
 public final class Mem2Reg {
+
     private final Function function;
     private final DomTree dom;
     private final Map<Instruction, Instruction> phiAlloca = new HashMap<>();
@@ -42,8 +43,11 @@ public final class Mem2Reg {
     }
 
     public static boolean run(Function f) {
-        List<Instruction> allocas = f.entry().insts.stream()
-                .filter(i -> i.op == Op.ALLOCA && isPromotable(i)).toList();
+        List<Instruction> allocas = f
+            .entry()
+            .insts.stream()
+            .filter(i -> i.op == Op.ALLOCA && isPromotable(i))
+            .toList();
         if (allocas.isEmpty()) return false;
         new Mem2Reg(f, allocas).promote(allocas);
         return true;
@@ -53,7 +57,11 @@ public final class Mem2Reg {
         if (!alloca.typeText.equals("i32")) return false;
         for (Instruction user : alloca.users) {
             if (user.op == Op.LOAD) continue;
-            if (user.op == Op.STORE && user.op(1) == alloca && user.op(0) != alloca) continue;
+            if (
+                user.op == Op.STORE &&
+                user.op(1) == alloca &&
+                user.op(0) != alloca
+            ) continue;
             return false;
         }
         return true;
@@ -85,7 +93,10 @@ public final class Mem2Reg {
         for (Instruction alloca : allocas) alloca.erase();
     }
 
-    /** Walks the dominator tree with an explicit stack; each block sees the values live at its idom's end. */
+    /**
+     * Walks the dominator tree with an explicit stack; each block sees the values
+     * live at its idom's end.
+     */
     private void rename(Map<Instruction, Value> initial) {
         Deque<BasicBlock> blocks = new ArrayDeque<>();
         Deque<Map<Instruction, Value>> states = new ArrayDeque<>();
@@ -118,32 +129,44 @@ public final class Mem2Reg {
         }
     }
 
-    /** At -O0, lower a single phi to avoid edge copies without adding many slots.
-     * Each incoming edge overwrites the slot before its next read.
-     * Outside self-loops, skip joins where every store would be speculative. */
+    /**
+     * At -O0, lower a single phi to avoid edge copies without adding many slots.
+     * Each incoming edge overwrites the slot before its next read. Outside
+     * self-loops, skip joins where every store would be speculative.
+     */
     static void lowerPhis(Function f) {
-        // With only forward edges the private slot cannot be overwritten before a later use.
+        // With only forward edges the private slot cannot be overwritten before a later
+        // use.
         Set<BasicBlock> seen = new HashSet<>();
         boolean forward = true;
         for (BasicBlock b : f.blocks) {
             seen.add(b);
-            if (b.successors().stream().anyMatch(seen::contains)) forward = false;
+            if (b.successors().stream().anyMatch(seen::contains)) forward =
+                false;
         }
         for (BasicBlock b : f.blocks) {
             if (b.firstNonPhi() != 1) continue;
             Instruction p = b.insts.get(0);
-            if (!p.targets.contains(b) && p.targets.stream().allMatch(t -> t.terminator().op == Op.CONDBR)) continue;
+            if (
+                !p.targets.contains(b) &&
+                p.targets.stream().allMatch(t -> t.terminator().op == Op.CONDBR)
+            ) continue;
             if (p.ty != Ty.I32 && p.ty != Ty.PTR) continue;
             Instruction slot = Instruction.alloca(p.ty.text);
             f.entry().insert(0, slot);
             Instruction load = Instruction.load(p.ty, slot);
             Instruction user = p.users.size() == 1 ? p.users.get(0) : null;
-            if (forward && user != null && user.op != Op.PHI) user.block.insertBefore(user, load);
+            if (
+                forward && user != null && user.op != Op.PHI
+            ) user.block.insertBefore(user, load);
             else b.insert(b.firstNonPhi(), load);
             p.replaceAllUsesWith(load);
             for (int k = 0; k < p.numOps(); k++) {
                 BasicBlock pred = p.targets.get(k);
-                pred.insertBefore(pred.terminator(), Instruction.store(p.op(k), slot));
+                pred.insertBefore(
+                    pred.terminator(),
+                    Instruction.store(p.op(k), slot)
+                );
             }
             p.erase();
         }

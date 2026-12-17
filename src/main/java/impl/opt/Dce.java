@@ -17,6 +17,7 @@ import java.util.Set;
  * cycles of phis that only feed each other) is deleted.
  */
 public final class Dce {
+
     private Dce() {}
 
     public static boolean run(Function f) {

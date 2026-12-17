@@ -3,8 +3,12 @@ package impl.ir;
 import java.util.ArrayList;
 import java.util.List;
 
-/** A label and its instructions; a finished block ends with exactly one terminator. */
+/**
+ * A label and its instructions; a finished block ends with exactly one
+ * terminator.
+ */
 public final class BasicBlock {
+
     public final String name;
     public Function parent;
     public final List<Instruction> insts = new ArrayList<>();

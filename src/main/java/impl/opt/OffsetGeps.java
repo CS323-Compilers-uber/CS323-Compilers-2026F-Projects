@@ -13,25 +13,25 @@ import java.util.List;
 /**
  * Addresses as constant steps from a nearby address (run late, for clang -O0).
  *
- * clang -O0 computes every getelementptr in full: sign extension, scaling
- * and adding of each index, even when an earlier address of the same block
- * differs only by a constant, as in the k copies of an unrolled body
- * (&a[i][k], &a[i][k+1], ..., or &b[k][j], &b[k+1][j], ...). Such an
- * address g is rewritten as a step from the earlier address h:
+ * clang -O0 computes every getelementptr in full: sign extension, scaling and
+ * adding of each index, even when an earlier address of the same block differs
+ * only by a constant, as in the k copies of an unrolled body (&a[i][k],
+ * &a[i][k+1], ..., or &b[k][j], &b[k+1][j], ...). Such an address g is
+ * rewritten as a step from the earlier address h:
  *
- *   g = A[..][x + c1][..],  h = A[..][x + c2][..]
- *     (same root and the same indices except at one array level [N x E])
- *   g = gep E, h, c1 - c2
+ * g = A[..][x + c1][..], h = A[..][x + c2][..] (same root and the same indices
+ * except at one array level [N x E]) g = gep E, h, c1 - c2
  *
  * which FastISel folds into the displacement of the load or store.
  *
  * Exactness: the two agree unless x + c1 or x + c2 wraps in i32. Offsets are
- * limited to |c| <= 2^16 and the array level to N <= 2^30. If g is used for
- * an access inside the array, x + c1 lies in [0, N) without wrapping (no
- * wrapped sum of an i32 and such a c lands there), so x + c2 lies in
- * (-2^17, 2^30 + 2^17), which does not wrap either.
+ * limited to |c| <= 2^16 and the array level to N <= 2^30. If g is used for an
+ * access inside the array, x + c1 lies in [0, N) without wrapping (no wrapped
+ * sum of an i32 and such a c lands there), so x + c2 lies in (-2^17, 2^30 +
+ * 2^17), which does not wrap either.
  */
 public final class OffsetGeps {
+
     private static final long MAX_OFFSET = 1 << 16;
     private static final long MAX_LENGTH = 1L << 30;
     private static final int MAX_DEPTH = 8;
@@ -53,7 +53,11 @@ public final class OffsetGeps {
                     if (h.op != Op.GEP || h.users.isEmpty()) continue;
                     Step step = step(g, h);
                     if (step == null) continue;
-                    Instruction n = Instruction.gep(step.element, h, List.of(Const.of(Ty.I64, step.delta)));
+                    Instruction n = Instruction.gep(
+                        step.element,
+                        h,
+                        List.of(Const.of(Ty.I64, step.delta))
+                    );
                     b.insertBefore(g, n);
                     g.replaceAllUsesWith(n);
                     g.erase();
@@ -69,7 +73,11 @@ public final class OffsetGeps {
     // Reuse the same proof before rewriting addresses. A nonzero step
     // between two accesses to array elements makes their locations distinct.
     static boolean separated(Value a, Value b) {
-        return a instanceof Instruction x && b instanceof Instruction y && step(x, y) != null;
+        return (
+            a instanceof Instruction x &&
+            b instanceof Instruction y &&
+            step(x, y) != null
+        );
     }
 
     /** g = h + delta elements of type element, or null. */
@@ -95,8 +103,12 @@ public final class OffsetGeps {
                 long c2 = offset(j);
                 if (c1 != c2) {
                     String element = element(x.typeText);
-                    if (found != null || element == null
-                            || Math.abs(c1) > MAX_OFFSET || Math.abs(c2) > MAX_OFFSET) return null;
+                    if (
+                        found != null ||
+                        element == null ||
+                        Math.abs(c1) > MAX_OFFSET ||
+                        Math.abs(c2) > MAX_OFFSET
+                    ) return null;
                     found = new Step(element, c1 - c2);
                 }
             }
@@ -108,18 +120,30 @@ public final class OffsetGeps {
 
     /** gep T, base, 0, index with an i32 index. */
     private static boolean isShaped(Value v) {
-        return v instanceof Instruction i && i.op == Op.GEP && i.numOps() == 3
-                && Simplify.isConst(i.op(1), 0) && i.op(2).ty == Ty.I32;
+        return (
+            v instanceof Instruction i &&
+            i.op == Op.GEP &&
+            i.numOps() == 3 &&
+            Simplify.isConst(i.op(1), 0) &&
+            i.op(2).ty == Ty.I32
+        );
     }
 
-    /** x of an index x + c (x itself if there is no constant term); null for a constant. */
+    /**
+     * x of an index x + c (x itself if there is no constant term); null for a
+     * constant.
+     */
     private static Value base(Value v) {
         if (v instanceof Const) return null;
         if (v instanceof Instruction a && a.op == Op.ADD) {
             if (a.op(1) instanceof Const) return a.op(0);
             if (a.op(0) instanceof Const) return a.op(1);
         }
-        if (v instanceof Instruction s && s.op == Op.SUB && s.op(1) instanceof Const) return s.op(0);
+        if (
+            v instanceof Instruction s &&
+            s.op == Op.SUB &&
+            s.op(1) instanceof Const
+        ) return s.op(0);
         return v;
     }
 
@@ -128,7 +152,11 @@ public final class OffsetGeps {
             if (a.op(1) instanceof Const c) return c.value;
             if (a.op(0) instanceof Const c) return c.value;
         }
-        if (v instanceof Instruction s && s.op == Op.SUB && s.op(1) instanceof Const c) return -c.value;
+        if (
+            v instanceof Instruction s &&
+            s.op == Op.SUB &&
+            s.op(1) instanceof Const c
+        ) return -c.value;
         return 0;
     }
 

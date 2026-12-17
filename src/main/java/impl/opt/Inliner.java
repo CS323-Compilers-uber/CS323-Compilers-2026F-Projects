@@ -21,8 +21,12 @@ public final class Inliner {
 
     public static void run(Module module) {
         var tailLoops = new HashSet<Function>();
+        var unknownSeeds = new HashSet<Value>();
+        for (Function f : module.functions) for (Instruction c : calls(f))
+            for (int k = 0; c.callee != f && k < c.numOps(); k++)
+                if (Bounds.upper(c.op(k), 4) < 0) unknownSeeds.add(c.callee.params.get(k));
         for (Function f : module.functions) {
-            if (turnTailCallIntoLoop(f)) tailLoops.add(f);
+            if (turnTailCallIntoLoop(f, unknownSeeds)) tailLoops.add(f);
             for (Instruction call : calls(f)) {
                 Function g = call.callee;
                 // Allow phis for the small tail loops built above.
@@ -36,10 +40,10 @@ public final class Inliner {
             // Do not multiply local array space in a recursive frame.
             if (f.name.equals("main0") || f.params.size() > 2
                     || f.entry().insts.stream().anyMatch(i -> i.op == Op.ALLOCA)) continue;
-            // Allow a third doubling only when there is one recursive site.
-            for (int round = 0; round < 3 && f.instructionCount() <= 120; round++) {
+            // Beyond two doublings, only expand a single recursive site.
+            for (int round = 0; round < 4 && f.instructionCount() <= 120; round++) {
                 List<Instruction> sites = calls(f).stream().filter(i -> i.callee == f).toList();
-                if (sites.isEmpty() || sites.size() > 4 || (round == 2 && sites.size() > 1)) break;
+                if (sites.isEmpty() || sites.size() > 4 || (round >= 2 && sites.size() > 1)) break;
                 List<List<BasicBlock>> bodies = sites.stream().map(site -> copy(f, site)).toList();
                 for (int k = 0; k < sites.size(); k++) inline(f, sites.get(k), bodies.get(k));
             }
@@ -69,7 +73,7 @@ public final class Inliner {
 
     // A direct return of the self-call needs no new stack frame.
     // Feed all arguments back together, so e.g. swapping parameters is safe.
-    private static boolean turnTailCallIntoLoop(Function f) {
+    private static boolean turnTailCallIntoLoop(Function f, HashSet<Value> unknownSeeds) {
         if (f.retTy != Ty.I32 || f.params.size() > 2
                 || f.params.stream().anyMatch(p -> p.ty != Ty.I32)
                 || f.entry().insts.stream().anyMatch(i -> i.op == Op.ALLOCA)) return false;
@@ -80,11 +84,12 @@ public final class Inliner {
         Instruction ret = back.terminator();
         if (back == head || ret.op != Op.RET || ret.op(0) != call || call.users.size() != 1
                 || back.insts.get(back.insts.size() - 2) != call) return false;
-        // A variable divisor survives strength reduction. For tiny bodies,
-        // keep up to four steps per backedge, retaining each exit test.
-        if (call.operands().stream().anyMatch(v -> v instanceof Instruction i
+        // Expose longer chains for signed division, retaining each early exit.
+        boolean quotient = call.operands().stream().anyMatch(v -> v instanceof Instruction q && q.op == Op.SDIV
+                && unknownSeeds.contains(q.op(0)) && q.op(1) instanceof Const d && d.value > 1);
+        if (quotient || call.operands().stream().anyMatch(v -> v instanceof Instruction i
                 && (i.op == Op.SREM || i.op == Op.SDIV) && !(i.op(1) instanceof Const))) {
-            for (int r = 0; r < 2 && f.instructionCount() <= 12; r++) {
+            for (int r = quotient ? 4 : 2; r > 0 && f.instructionCount() <= (quotient ? 120 : 12); r--) {
                 inline(f, call, copy(f, call));
                 call = calls(f).stream().filter(s -> s.callee == f).findFirst().orElseThrow();
             }

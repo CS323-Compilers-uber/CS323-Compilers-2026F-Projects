@@ -157,6 +157,8 @@ public final class IfConvert {
         for (Instruction i : b.insts) {
             if (i.op == Op.PHI || i.isTerminator()) continue;
             if (i.op != Op.LOAD) {
+                if ((i.op == Op.SDIV || i.op == Op.SREM) && i.op(1) instanceof Const d
+                        && d.value != 0 && d.value != -1) continue;
                 if (!i.isPureValue() || i.op == Op.CALL || i.op == Op.SDIV || i.op == Op.SREM
                         || i.op == Op.SHL || i.op == Op.ASHR || i.op == Op.LSHR) return 0;
                 continue;

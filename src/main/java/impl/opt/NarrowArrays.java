@@ -21,7 +21,7 @@ public final class NarrowArrays {
             Global g = m.globals.get(k);
             if (!"zeroinitializer".equals(g.initializer) || !g.typeText.matches("\\[\\d+ x i32\\]")) continue;
             Set<Instruction> addresses = new LinkedHashSet<>(g.users);
-            // A single extension must recover every stored value, including zero.
+            // Start at zero. Accept [0,255] for reads only if every store preserves it.
             Op extension = extension(g, addresses);
             if (extension == null || addresses.isEmpty()) continue;
             Global small = new Global(g.name, g.typeText.replace("i32", "i8"), g.initializer);
@@ -56,13 +56,11 @@ public final class NarrowArrays {
                 if (u.op == Op.LOAD && u.ty == Ty.I32) continue;
                 if (u.op != Op.STORE || u.op(1) != p || u.op(0).ty != Ty.I32) return null;
                 Value v = u.op(0);
-                long high = Bounds.upper(v, 6);
-                unsigned &= high >= 0 && high <= 255;
+                unsigned &= Long.compareUnsigned(Bounds.upper(v, 6, g), 255) <= 0;
                 signed &= v instanceof Const c ? c.value >= -128 && c.value <= 127
                         : StrengthReduce.magnitude(v) <= 127;
-                if (!signed && !unsigned) return null;
             }
         }
-        return signed ? Op.SEXT : Op.ZEXT;
+        return unsigned ? Op.ZEXT : signed ? Op.SEXT : null;
     }
 }

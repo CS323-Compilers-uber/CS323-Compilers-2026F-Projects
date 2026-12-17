@@ -108,6 +108,15 @@ public final class Simplify {
             }
             case SDIV -> {
                 if (isConst(b, 1)) return a;
+                if (i.ty == Ty.I32 && b instanceof Const d && d.value > 1 && a instanceof Instruction q
+                        && q.op == Op.SDIV && q.op(1) instanceof Const c && c.value > 1
+                        // Let StrengthReduce reuse q/d for q%d before composing divisions.
+                        && q.users.stream().noneMatch(u -> u.op == Op.SREM && u.op(0) == q && same(u.op(1), d))) {
+                    long product = c.value * d.value;
+                    if (product > (1L << 31)) return Const.i32(0);
+                    if (product <= Integer.MAX_VALUE)
+                        return insertBefore(i, Instruction.binary(Op.SDIV, q.op(0), Const.i32(product)));
+                }
             }
             case SREM -> {
                 if (isConst(b, 1) || isConst(b, -1)) return Const.of(i.ty, 0);
@@ -155,6 +164,10 @@ public final class Simplify {
             b = i.op(1);
         }
         if (a == b) return Const.i1(Fold.compare(i.pred, a.ty, 0, 0));
+        // A signed constant outside [-bound,bound] compares like it does with zero.
+        if (a.ty == Ty.I32 && b instanceof Const c && !i.pred.startsWith("u")
+                && Math.abs(c.value) > StrengthReduce.magnitude(a))
+            return Const.i1(Fold.compare(i.pred, a.ty, 0, c.value));
         // A zero-extended boolean has only two possible comparison outcomes.
         if (a instanceof Instruction z && z.op == Op.ZEXT && z.op(0).ty == Ty.I1 && b instanceof Const cb) {
             boolean zero = Fold.compare(i.pred, a.ty, 0, cb.value);
@@ -197,12 +210,12 @@ public final class Simplify {
             Value bits = insertBefore(i, Instruction.binary(Op.OR, x.op(0), y.op(0)));
             return insertBefore(i, Instruction.icmp(x.pred, bits, x.op(1)));
         }
-        // Add the Boolean as 0 or 1 when only the increment and this select
-        // use the old count. This exposes a private sum to Unroll.
+        // Choose the increment independently of the running count.
+        // The old count must be used only by this select and its increment.
         if (i.ty == Ty.I32 && i.op(1) instanceof Instruction a && a.op == Op.ADD
                 && a.users.size() == 1 && a.op(0) == i.op(2) && isConst(a.op(1), 1)
                 && i.op(2).users.size() == 2) {
-            Value bit = insertBefore(i, Instruction.cast(Op.ZEXT, i.op(0), Ty.I32));
+            Value bit = insertBefore(i, Instruction.select(i.op(0), Const.i32(1), Const.i32(0)));
             return insertBefore(i, Instruction.binary(Op.ADD, i.op(2), bit));
         }
         return null;

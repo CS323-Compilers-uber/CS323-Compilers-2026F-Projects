@@ -48,14 +48,6 @@ public final class PointerIv {
             if (ps.size() != 2) continue;
             BasicBlock pre = ps.get(0) == b ? ps.get(1) : ps.get(0);
             if (pre == b || pre.terminator() == null) continue;
-            // Cache invariant row addresses before the loop. Loads and stores stay in order.
-            // This also makes the row base available to pointer induction below.
-            for (Instruction g : new ArrayList<>(b.insts)) {
-                if (g.op != Op.GEP || !g.typeText.contains(" x [")) continue;
-                if (g.operands().stream().anyMatch(v -> v instanceof Instruction i && i.block == b)) continue;
-                b.insts.remove(g);
-                pre.insertBefore(pre.terminator(), g);
-            }
             for (Instruction iv : b.phis()) {
                 Long step = iv.ty == Ty.I32 ? offset(iv.incoming(b), iv) : null;
                 if (step == null || step == 0) continue;

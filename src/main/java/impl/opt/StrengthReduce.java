@@ -64,6 +64,9 @@ public final class StrengthReduce {
             }
         }
         if (i.ty != Ty.I32) return null;
+        if (divisions && i.op == Op.ZEXT && i.op(0) instanceof Instruction t && t.op == Op.TRUNC
+                && t.ty == Ty.I8 && t.op(0).ty == Ty.I32 && Long.compareUnsigned(Bounds.upper(t.op(0), 4), 255) <= 0)
+            return t.op(0);
         if (!divisions && (i.op == Op.SDIV || i.op == Op.SREM) && i.op(1) instanceof Const d
                 && d.value > 1 && Long.bitCount(d.value) == 1 && Bounds.upper(i.op(0), 6) >= 0) {
             if (i.op == Op.SREM) return bin(i, Op.AND, i.op(0), Const.i32(d.value - 1));
@@ -75,7 +78,7 @@ public final class StrengthReduce {
             // Reduce (a+b+m)%m before rewriting the remainders that bound a and b.
             if (c.value == m && 3 * m <= Integer.MAX_VALUE && add.op(0) instanceof Instruction a
                     && a.op == Op.ADD && magnitude(a.op(0)) + magnitude(a.op(1)) < 2 * m)
-                return divide(i, add, m, true);
+                return divide(i, add, m, true, Bounds.upper(add, 5));
             // For -2m < x+c < m, only x+c <= -m needs a correction.
             long hi = Bounds.upper(add.op(0), 6);
             if (hi >= 0 && hi + c.value <= Integer.MAX_VALUE) {
@@ -86,15 +89,14 @@ public final class StrengthReduce {
                 }
             }
         }
-        // One quotient suffices for both x/d and x%d. GVN merges the two divisions.
-        if (!divisions && i.op == Op.SREM && i.op(0).users.stream().anyMatch(q ->
+        // Merge constant pairs early. Keep variable pairs visible until after unrolling.
+        if (i.op == Op.SREM && divisions != (i.op(1) instanceof Const) && i.op(0).users.stream().anyMatch(q ->
                 q.op == Op.SDIV && q.block == i.block && Simplify.same(q.op(1), i.op(1)))) {
             Value q = bin(i, Op.SDIV, i.op(0), i.op(1));
             return bin(i, Op.SUB, i.op(0), bin(i, Op.MUL, q, i.op(1)));
         }
-        if (divisions && (i.op == Op.SDIV || i.op == Op.SREM) && i.op(1) instanceof Const c) {
-            return divide(i, i.op(0), c.value, i.op == Op.SREM);
-        }
+        if (divisions && (i.op == Op.SDIV || i.op == Op.SREM) && i.op(1) instanceof Const c)
+            return divide(i, i.op(0), c.value, i.op == Op.SREM, Bounds.upper(i.op(0), 5));
         if (i.op == Op.MUL && i.op(1) instanceof Const c && c.value > 1 && Long.bitCount(c.value) == 1) {
             return bin(i, Op.SHL, i.op(0), Const.i32(Long.numberOfTrailingZeros(c.value)));
         }
@@ -130,13 +132,18 @@ public final class StrengthReduce {
         return 1L << 31;
     }
 
-    private static Value divide(Instruction at, Value x, long d, boolean remainder) {
-        return divide(at, x, d, remainder, Bounds.upper(x, 5));
-    }
-
     static Value divide(Instruction at, Value x, long d, boolean remainder, long hi) {
         if (d == 0 || d == Integer.MIN_VALUE || d == 1 || d == -1) return null;
         long abs = Math.abs(d);
+        // For 0 <= x < 4m subtract 2m and m conditionally, largest first.
+        if (remainder && hi >= 0 && hi < 4 * abs) {
+            for (long m = 2 * abs; m >= abs; m /= 2) if (hi >= m) {
+                Value c = Const.i32(m);
+                Value less = emit(at, Instruction.icmp("slt", x, c));
+                x = emit(at, Instruction.select(less, x, bin(at, Op.SUB, x, c)));
+            }
+            return x;
+        }
         // For m = |d| and |v| < 2m, reduce either v or v+m. With the bias,
         // any negative v needs +m. Without it only v <= -m does.
         boolean biasedSum = x instanceof Instruction add && add.op == Op.ADD && Simplify.isConst(add.op(1), abs)

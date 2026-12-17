@@ -129,18 +129,46 @@ public final class Mem2Reg {
             seen.add(b);
             if (b.successors().stream().anyMatch(seen::contains)) forward = false;
         }
+        var preds = f.predecessors();
         for (BasicBlock b : f.blocks) {
-            if (b.firstNonPhi() != 1) continue;
-            Instruction p = b.insts.get(0);
+            // With two phis, only spill an accumulator used directly in
+            // single-entry successors. Each read then precedes the next store.
+            boolean delayed = b.firstNonPhi() == 2;
+            if (!delayed && b.firstNonPhi() != 1) continue;
+            Instruction p = b.insts.get(delayed ? 1 : 0);
+            if (delayed && (p.targets.contains(b) || p.users.size() != 2
+                    || p.users.stream().anyMatch(u -> u.op.isTerminator() || u.op == Op.PHI
+                            || !b.successors().contains(u.block) || preds.get(u.block).size() != 1))) continue;
             if (!p.targets.contains(b) && p.targets.stream().allMatch(t -> t.terminator().op == Op.CONDBR)) continue;
             if (p.ty != Ty.I32 && p.ty != Ty.PTR) continue;
             Instruction slot = Instruction.alloca(p.ty.text);
             f.entry().insert(0, slot);
-            Instruction load = Instruction.load(p.ty, slot);
-            Instruction user = p.users.size() == 1 ? p.users.get(0) : null;
-            if (forward && user != null && user.op != Op.PHI) user.block.insertBefore(user, load);
-            else b.insert(b.firstNonPhi(), load);
-            p.replaceAllUsesWith(load);
+            if (delayed || (forward && p.users.size() == 1 && p.users.get(0).op != Op.PHI)) {
+                for (Instruction user : new HashSet<>(p.users)) {
+                    Instruction read = Instruction.load(p.ty, slot);
+                    user.block.insertBefore(user, read);
+                    user.replaceOperand(p, read);
+                }
+            } else {
+                Instruction load = Instruction.load(p.ty, slot);
+                b.insert(b.firstNonPhi(), load);
+                p.replaceAllUsesWith(load);
+            }
+            // Both successors receive the same value from each predecessor.
+            // Read it from the loop's slot on exit instead of making a second edge copy.
+            if (p.targets.contains(b) && p.numOps() == 2) {
+                for (BasicBlock out : b.successors()) {
+                    if (out == b || out.firstNonPhi() != 1) continue;
+                    Instruction q = out.insts.get(0);
+                    if (q.ty != p.ty || q.numOps() != 2 || q.users.size() != 1
+                            || !q.targets.containsAll(p.targets)
+                            || p.targets.stream().anyMatch(t -> !Simplify.same(p.incoming(t), q.incoming(t)))) continue;
+                    Instruction last = Instruction.load(q.ty, slot);
+                    out.insert(1, last);
+                    q.replaceAllUsesWith(last);
+                    q.erase();
+                }
+            }
             for (int k = 0; k < p.numOps(); k++) {
                 BasicBlock pred = p.targets.get(k);
                 pred.insertBefore(pred.terminator(), Instruction.store(p.op(k), slot));

@@ -17,12 +17,12 @@ final class Bounds {
     static long counter(Value v, int minimum) {
         if (!(v instanceof Instruction p) || p.op != Op.PHI || p.ty != Ty.I32 || p.numOps() != 2) return -1;
         BasicBlock b = p.block;
-        int back = p.targets.indexOf(b);
-        if (back < 0 || p.targets.get(1 - back) == b || !(p.op(1 - back) instanceof Const start)
+        int back = p.op(0) instanceof Const ? 1 : 0;
+        if (p.targets.get(1 - back) == b || !(p.op(1 - back) instanceof Const start)
                 || start.value < minimum || start.value == Integer.MAX_VALUE) return -1;
         if (!(p.op(back) instanceof Instruction next) || next.op != Op.ADD
                 || next.op(0) != p || !Simplify.isConst(next.op(1), 1)) return -1;
-        Instruction t = b.terminator();
+        Instruction t = p.targets.get(back).terminator();
         if (t.op != Op.CONDBR || t.targets.get(0) != b || t.targets.get(1) == b
                 || !(t.op(0) instanceof Instruction cmp) || cmp.op != Op.ICMP
                 || !cmp.pred.equals("slt") || cmp.op(0) != next) return -1;
@@ -33,7 +33,14 @@ final class Bounds {
     static long upper(Value v, int depth) {
         if (v instanceof Const c) return c.value;
         if (depth == 0 || !(v instanceof Instruction i) || i.ty != Ty.I32) return -1;
-        if (i.op == Op.PHI) return counter(v, 0);
+        if (i.op == Op.PHI && i.numOps() == 2) {
+            // Division by a positive constant preserves a nonnegative seed.
+            for (int j = 0; j < 2; j++)
+                if (i.op(j) instanceof Instruction next && next.op == Op.SDIV && next.op(0) == i
+                        && next.op(1) instanceof Const divisor && divisor.value > 0)
+                    return upper(i.op(1 - j), depth - 1);
+            return counter(v, 0);
+        }
         if (i.op == Op.ZEXT && i.op(0).ty == Ty.I1) return 1;
         if (i.op == Op.ZEXT && i.op(0).ty == Ty.I8) return 255;
         if (i.op == Op.AND && i.op(1) instanceof Const mask) return mask.value;

@@ -7,6 +7,7 @@ import impl.ir.Instruction.Op;
 import impl.ir.Module;
 import impl.ir.Ty;
 import impl.ir.Value;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.HashMap;
 import java.util.List;
@@ -18,12 +19,14 @@ public final class Inliner {
     private Inliner() {}
 
     public static void run(Module module) {
+        var loops = new HashSet<Function>();
         for (Function f : module.functions) {
+            if (turnTailCallIntoLoop(f)) loops.add(f);
             for (Instruction call : calls(f)) {
                 Function g = call.callee;
-                // Include small branching helpers without loop-carried values.
+                // Allow phis for the small tail loops built above.
                 if (f == g || g.name.equals("main0") || g.blocks.size() > 5
-                        || g.blocks.stream().anyMatch(b -> !b.phis().isEmpty())
+                        || (!loops.contains(g) && g.blocks.stream().anyMatch(b -> !b.phis().isEmpty()))
                         || g.instructionCount() > 60 || f.instructionCount() > 4000) continue;
                 if (calls(g).stream().noneMatch(i -> i.callee == g)) inline(f, call, copy(f, call));
             }
@@ -61,6 +64,36 @@ public final class Inliner {
                 inline(f, call, List.of(check, leaf, recurse));
             }
         }
+    }
+
+    // A direct return of the self-call needs no new stack frame.
+    // Feed all arguments back together, so e.g. swapping parameters is safe.
+    private static boolean turnTailCallIntoLoop(Function f) {
+        if (f.retTy != Ty.I32 || f.params.size() > 2
+                || f.params.stream().anyMatch(p -> p.ty != Ty.I32)
+                || f.entry().insts.stream().anyMatch(i -> i.op == Op.ALLOCA)) return false;
+        List<Instruction> self = calls(f).stream().filter(i -> i.callee == f).toList();
+        if (self.size() != 1) return false;
+        Instruction call = self.get(0);
+        BasicBlock back = call.block, head = f.entry();
+        Instruction ret = back.terminator();
+        if (back == head || ret.op != Op.RET || ret.op(0) != call || call.users.size() != 1
+                || back.insts.get(back.insts.size() - 2) != call) return false;
+        BasicBlock start = f.newBlock("start");
+        f.blocks.add(0, start);
+        start.append(Instruction.br(head));
+        for (int k = 0; k < f.params.size(); k++) {
+            Value arg = f.params.get(k);
+            Instruction phi = Instruction.phi(arg.ty);
+            head.insert(k, phi);
+            arg.replaceAllUsesWith(phi);
+            phi.addIncoming(arg, start);
+        }
+        for (int k = 0; k < f.params.size(); k++) head.insts.get(k).addIncoming(call.op(k), back);
+        ret.erase();
+        call.erase();
+        back.append(Instruction.br(head));
+        return true;
     }
 
     private static List<Instruction> calls(Function f) {

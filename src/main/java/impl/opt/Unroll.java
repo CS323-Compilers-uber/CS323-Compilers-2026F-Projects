@@ -29,7 +29,7 @@ public final class Unroll {
     }
 
     // After x % 2 != r, no positive even divisor can yield r either (|r| < 2).
-    // Keep both continuation tests, even when their arithmetic can wrap.
+    // Keep both continuation tests when their arithmetic can wrap.
     private static boolean skipEven(BasicBlock head) {
         if (head.insts.size() != 4 || head.firstNonPhi() != 1) return false;
         Instruction d = head.insts.get(0), rem = head.insts.get(1), eq = head.insts.get(2);
@@ -52,6 +52,16 @@ public final class Unroll {
         for (Instruction i : test) {
             if (i.op != Op.ICMP && i.op != Op.MUL && i.op != Op.ADD && i.op != Op.SUB) return false;
             if (i.operands().contains(rem) || i.operands().contains(eq)) return false;
+        }
+        // For d+1 < limit, the next odd value passes only if d+1 also passes.
+        // Strict comparison prevents entering the header at INT_MAX.
+        if (test.size() == 1 && branch.op(0) instanceof Instruction cmp && cmp.op == Op.ICMP
+                && cmp.pred.equals("slt") && cmp.op(0) == inc && cmp.op(1) != inc && cmp.op(1) != d) {
+            Instruction next = Instruction.binary(Op.OR, inc, Const.i32(1));
+            latch.insertBefore(cmp, next);
+            cmp.setOperand(0, next);
+            d.setOperand(back, next);
+            return true;
         }
         latch.insts.remove(branch);
         // Round a positive even candidate up by one. Leave zero and wrapped values alone.

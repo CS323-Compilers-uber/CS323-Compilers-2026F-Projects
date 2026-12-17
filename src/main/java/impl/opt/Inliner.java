@@ -1,6 +1,7 @@
 package impl.opt;
 
 import impl.ir.BasicBlock;
+import impl.ir.Const;
 import impl.ir.Function;
 import impl.ir.Instruction;
 import impl.ir.Instruction.Op;
@@ -25,8 +26,8 @@ public final class Inliner {
             for (Instruction call : calls(f)) {
                 Function g = call.callee;
                 // Allow phis for the small tail loops built above.
-                if (f == g || g.name.equals("main0") || g.blocks.size() > 5
-                        || (!tailLoops.contains(g) && g.blocks.stream().anyMatch(b -> !b.phis().isEmpty()))
+                if (f == g || g.name.equals("main0")
+                        || (!tailLoops.contains(g) && (g.blocks.size() > 5 || g.blocks.stream().anyMatch(b -> !b.phis().isEmpty())))
                         || g.instructionCount() > 60 || f.instructionCount() > 4000) continue;
                 if (calls(g).stream().noneMatch(i -> i.callee == g)) inline(f, call, copy(f, call));
             }
@@ -79,6 +80,17 @@ public final class Inliner {
         Instruction ret = back.terminator();
         if (back == head || ret.op != Op.RET || ret.op(0) != call || call.users.size() != 1
                 || back.insts.get(back.insts.size() - 2) != call) return false;
+        // A variable divisor survives strength reduction. For tiny bodies,
+        // keep up to four steps per backedge, retaining each exit test.
+        if (call.operands().stream().anyMatch(v -> v instanceof Instruction i
+                && (i.op == Op.SREM || i.op == Op.SDIV) && !(i.op(1) instanceof Const))) {
+            for (int r = 0; r < 2 && f.instructionCount() <= 12; r++) {
+                inline(f, call, copy(f, call));
+                call = calls(f).stream().filter(s -> s.callee == f).findFirst().orElseThrow();
+            }
+            back = call.block;
+            ret = back.terminator();
+        }
         BasicBlock start = f.newBlock("start");
         f.blocks.add(0, start);
         start.append(Instruction.br(head));

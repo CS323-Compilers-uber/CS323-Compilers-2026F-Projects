@@ -150,6 +150,29 @@ public final class IfConvert {
         return true;
     }
 
+    // A scan may evaluate later tests only if they cannot trap or write.
+    // Recognize both guards emitted by hoist: a mask or a selected address.
+    static long scanLimit(BasicBlock b, Instruction cmp, Instruction step) {
+        long limit = Integer.MAX_VALUE;
+        for (Instruction i : b.insts) {
+            if (i.op == Op.PHI || i.isTerminator()) continue;
+            if (i.op != Op.LOAD) {
+                if (!i.isPureValue() || i.op == Op.CALL || i.op == Op.SDIV || i.op == Op.SREM
+                        || i.op == Op.SHL || i.op == Op.ASHR || i.op == Op.LSHR) return 0;
+                continue;
+            }
+            Value p = i.op(0);
+            if (p instanceof Instruction q && q.op == Op.SELECT && q.op(0) == cmp) p = q.op(1);
+            if (!arrayElement(p)) return 0;
+            Instruction g = (Instruction) p;
+            long n = Long.parseLong(g.typeText.substring(1, g.typeText.indexOf(" x ")));
+            if (g.op(2) != step && !(g.op(2) instanceof Instruction mask && mask.op == Op.AND
+                    && mask.op(0) == step && Simplify.isConst(mask.op(1), n - 1))) return 0;
+            limit = Math.min(n, limit);
+        }
+        return limit == Integer.MAX_VALUE ? 0 : limit;
+    }
+
     private static boolean arrayElement(Value p) {
         return p instanceof Instruction g && g.op == Op.GEP && g.op(0) instanceof Global a
                 && g.numOps() == 3 && Simplify.isConst(g.op(1), 0) && g.op(2).ty == Ty.I32

@@ -131,6 +131,10 @@ public final class StrengthReduce {
     }
 
     private static Value divide(Instruction at, Value x, long d, boolean remainder) {
+        return divide(at, x, d, remainder, Bounds.upper(x, 5));
+    }
+
+    static Value divide(Instruction at, Value x, long d, boolean remainder, long hi) {
         if (d == 0 || d == Integer.MIN_VALUE || d == 1 || d == -1) return null;
         long abs = Math.abs(d);
         // For m = |d| and |v| < 2m, reduce either v or v+m. With the bias,
@@ -148,7 +152,6 @@ public final class StrengthReduce {
             Value up = emit(at, Instruction.select(low, bin(at, Op.ADD, v, Const.i32(abs)), v));
             return emit(at, Instruction.select(high, bin(at, Op.SUB, v, Const.i32(abs)), up));
         }
-        long hi = Bounds.upper(x, 5);
         if (hi >= 0 && hi < abs) return remainder ? x : Const.i32(0);
         Value q;
         if (Long.bitCount(abs) == 1) {
@@ -164,7 +167,7 @@ public final class StrengthReduce {
             q = bin(at, Op.ASHR, biased, Const.i32(k));
         } else {
             // If |x| is small, the same reciprocal division fits entirely in i32.
-            long max = magnitude(x);
+            long max = hi >= 0 ? Math.min(hi, magnitude(x)) : magnitude(x);
             int s = 64 - Long.numberOfLeadingZeros(max * abs);
             long magic = (1L << s) / abs + 1;
             // If x = a*c + b fits in i32, fold c into the magic multiplier.

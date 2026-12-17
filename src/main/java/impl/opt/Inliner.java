@@ -19,14 +19,14 @@ public final class Inliner {
     private Inliner() {}
 
     public static void run(Module module) {
-        var loops = new HashSet<Function>();
+        var tailLoops = new HashSet<Function>();
         for (Function f : module.functions) {
-            if (turnTailCallIntoLoop(f)) loops.add(f);
+            if (turnTailCallIntoLoop(f)) tailLoops.add(f);
             for (Instruction call : calls(f)) {
                 Function g = call.callee;
                 // Allow phis for the small tail loops built above.
                 if (f == g || g.name.equals("main0") || g.blocks.size() > 5
-                        || (!loops.contains(g) && g.blocks.stream().anyMatch(b -> !b.phis().isEmpty()))
+                        || (!tailLoops.contains(g) && g.blocks.stream().anyMatch(b -> !b.phis().isEmpty()))
                         || g.instructionCount() > 60 || f.instructionCount() > 4000) continue;
                 if (calls(g).stream().noneMatch(i -> i.callee == g)) inline(f, call, copy(f, call));
             }

@@ -6,6 +6,8 @@ import impl.ir.Instruction;
 import impl.ir.Instruction.Op;
 import impl.ir.Ty;
 import impl.ir.Value;
+import java.util.HashMap;
+import java.util.Map;
 
 /** Small non-negative bounds shared by array narrowing and loop arithmetic.
  * A negative answer means unknown. Never assume a read() result is positive. */
@@ -30,6 +32,30 @@ final class Bounds {
         return Math.max(start.value, end - 1);
     }
 
+    // Try 0 <= p < m for each state p updated by %m. A guard checks the
+    // initial values. Keep the bounds only if a whole iteration preserves them.
+    static Map<Value, Long> residues(BasicBlock b) {
+        Map<Value, Long> hi = new HashMap<>();
+        for (Instruction p : b.phis())
+            if (p.ty == Ty.I32 && p.incoming(b) instanceof Instruction r && r.op == Op.SREM
+                    && r.op(1) instanceof Const m && m.value > 1) hi.put(p, m.value - 1);
+        if (hi.size() < 2) return Map.of();
+        for (Instruction i : b.insts) {
+            if (i.ty != Ty.I32 || (i.op != Op.ADD && i.op != Op.SREM && i.op != Op.MUL && i.op != Op.SHL)) continue;
+            long x = i.op(0) instanceof Const c ? c.value : hi.getOrDefault(i.op(0), -1L);
+            long y = i.op(1) instanceof Const c ? c.value : hi.getOrDefault(i.op(1), -1L);
+            long h = arithmetic(i, x, y);
+            // Two residues in [0,m) give 0 < a-b+m < 2m.
+            if (i.op == Op.ADD && i.op(1) instanceof Const && y > 0 && y <= (1L << 30)
+                    && i.op(0) instanceof Instruction d && d.op == Op.SUB
+                    && hi.getOrDefault(d.op(0), y) < y && hi.getOrDefault(d.op(1), y) < y) h = 2 * y - 1;
+            if (h >= 0) hi.put(i, h);
+        }
+        for (Instruction p : b.phis())
+            if (hi.containsKey(p) && !hi.containsKey(p.incoming(b))) return Map.of();
+        return hi;
+    }
+
     static long upper(Value v, int depth) {
         if (v instanceof Const c) return c.value;
         if (depth == 0 || !(v instanceof Instruction i) || i.ty != Ty.I32) return -1;
@@ -46,11 +72,17 @@ final class Bounds {
         if (i.op == Op.AND && i.op(1) instanceof Const mask) return mask.value;
         if (i.op != Op.ADD && i.op != Op.MUL && i.op != Op.SREM) return -1;
         long x = upper(i.op(0), depth - 1), y = upper(i.op(1), depth - 1);
+        return arithmetic(i, x, y);
+    }
+
+    private static long arithmetic(Instruction i, long x, long y) {
         if (x < 0 || y < 0) return -1;
         long hi = switch (i.op) {
             case ADD -> x + y;
             case MUL -> x * y;
-            default -> Math.min(x, y - 1);
+            case SHL -> y < 31 ? x << y : -1;
+            case SREM -> Math.min(x, y - 1);
+            default -> -1;
         };
         return hi <= Integer.MAX_VALUE ? hi : -1;
     }

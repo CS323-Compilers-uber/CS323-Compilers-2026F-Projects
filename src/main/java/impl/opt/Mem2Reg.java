@@ -154,21 +154,6 @@ public final class Mem2Reg {
                 b.insert(b.firstNonPhi(), load);
                 p.replaceAllUsesWith(load);
             }
-            // Both successors receive the same value from each predecessor.
-            // Read it from the loop's slot on exit instead of making a second edge copy.
-            if (p.targets.contains(b) && p.numOps() == 2) {
-                for (BasicBlock out : b.successors()) {
-                    if (out == b || out.firstNonPhi() != 1) continue;
-                    Instruction q = out.insts.get(0);
-                    if (q.ty != p.ty || q.numOps() != 2 || q.users.size() != 1
-                            || !q.targets.containsAll(p.targets)
-                            || p.targets.stream().anyMatch(t -> !Simplify.same(p.incoming(t), q.incoming(t)))) continue;
-                    Instruction last = Instruction.load(q.ty, slot);
-                    out.insert(1, last);
-                    q.replaceAllUsesWith(last);
-                    q.erase();
-                }
-            }
             for (int k = 0; k < p.numOps(); k++) {
                 BasicBlock pred = p.targets.get(k);
                 pred.insertBefore(pred.terminator(), Instruction.store(p.op(k), slot));

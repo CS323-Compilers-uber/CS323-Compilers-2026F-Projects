@@ -9,11 +9,9 @@ import impl.ir.Ty;
 import impl.ir.Value;
 import java.util.ArrayList;
 
-/**
- * Replaces expensive operations by cheap equivalent sequences. clang -O0
+/** Replaces expensive operations by cheap equivalent sequences. clang -O0
  * keeps every sdiv/srem as an idiv instruction (tens of cycles of latency),
  * even for a constant divisor, and calls __spl_pow for every ^.
- *
  * Division by a constant d (signed, truncating; Hacker's Delight ch. 10):
  *   |d| = 2^k:  q = (x + ((x >>s 31) >>u (32-k))) >>s k
  *   otherwise:  choose the smallest s with 2^s > bound(|x|) * |d|.
@@ -22,18 +20,19 @@ import java.util.ArrayList;
  * With e = M|d| - 2^s we have 1 <= e <= |d|, so e|x| < 2^s.
  * The error cannot cross the next integer. Narrow the product only if it fits.
  * A negative d negates q; x % d = x - q * |d| (C/LLVM sign rule).
- *
  * Also: x * 2^k -> x << k;  x ^ c (c constant) -> square-and-multiply;
- * 2 ^ x -> (x <u 32) ? 1 << x : 0.
- */
+ * 2 ^ x -> (x <u 32) ? 1 << x : 0. */
 public final class StrengthReduce {
     private static final int MAX_POW_EXPONENT = 1 << 16;
+    static final java.util.Map<Value, Long> KNOWN = new java.util.HashMap<>(); // lowered x % d: < |d|; Unroll's counters
+    private static DomTree dom;
 
     private StrengthReduce() {}
 
     /** Share quotients and exploit bounds before unrolling. Lower other divisions afterwards. */
     public static boolean run(Function f, boolean divisions) {
         boolean changed = false;
+        dom = new DomTree(f);
         for (BasicBlock b : f.blocks) {
             // Work backwards so the users still see the bounds of a preceding remainder.
             var instructions = new ArrayList<>(b.insts);
@@ -41,6 +40,7 @@ public final class StrengthReduce {
             for (Instruction i : instructions) {
                 if (i.block == null) continue;
                 Value r = rewrite(i, divisions);
+                if (r instanceof Instruction && i.op == Op.SREM && i.op(1) instanceof Const d) KNOWN.put(r, Math.abs(d.value) - 1);
                 if (r != null) {
                     i.replaceAllUsesWith(r);
                     i.erase();
@@ -68,7 +68,7 @@ public final class StrengthReduce {
                 && t.ty == Ty.I8 && t.op(0).ty == Ty.I32 && Long.compareUnsigned(Bounds.upper(t.op(0), 4), 255) <= 0)
             return t.op(0);
         if (!divisions && (i.op == Op.SDIV || i.op == Op.SREM) && i.op(1) instanceof Const d
-                && d.value > 1 && Long.bitCount(d.value) == 1 && Bounds.upper(i.op(0), 6) >= 0) {
+                && d.value > 1 && Long.bitCount(d.value) == 1 && guarded(i.op(0), i.block, Bounds.upper(i.op(0), 6)) >= 0) {
             if (i.op == Op.SREM) return bin(i, Op.AND, i.op(0), Const.i32(d.value - 1));
             return bin(i, Op.ASHR, i.op(0), Const.i32(Long.numberOfTrailingZeros(d.value)));
         }
@@ -96,7 +96,7 @@ public final class StrengthReduce {
             return bin(i, Op.SUB, i.op(0), bin(i, Op.MUL, q, i.op(1)));
         }
         if (divisions && (i.op == Op.SDIV || i.op == Op.SREM) && i.op(1) instanceof Const c)
-            return divide(i, i.op(0), c.value, i.op == Op.SREM, Bounds.upper(i.op(0), 5));
+            return divide(i, i.op(0), c.value, i.op == Op.SREM, guarded(i.op(0), i.block, Bounds.upper(i.op(0), 5)));
         if (i.op == Op.MUL && i.op(1) instanceof Const c && c.value > 1 && Long.bitCount(c.value) == 1) {
             return bin(i, Op.SHL, i.op(0), Const.i32(Long.numberOfTrailingZeros(c.value)));
         }
@@ -113,19 +113,21 @@ public final class StrengthReduce {
         return emit(at, Instruction.binary(op, a, b));
     }
 
-    /** Upper bound on the magnitude of an i32. */
+    /** Upper bound on the magnitude of an i32. A phi holds one of its other inputs; a counter stays below its bound. */
     static long magnitude(Value v) {
         return magnitude(v, 3);
     }
 
     private static long magnitude(Value v, int depth) {
         if (v instanceof Const c) return Math.abs(c.value);
+        if (KNOWN.containsKey(v)) return KNOWN.get(v);
+        if (v instanceof Instruction p && p.op == Op.PHI && depth > 0) return Bounds.counter(p, 0) >= 0 ? Bounds.counter(p, 0)
+                : p.operands().stream().mapToLong(in -> in == p ? 0 : magnitude(in, depth - 1)).max().orElse(0);
         if (v instanceof Instruction i) {
             if (depth > 0 && (i.op == Op.ADD || i.op == Op.SUB))
                 return Math.min(1L << 31, magnitude(i.op(0), depth - 1) + magnitude(i.op(1), depth - 1));
             if (i.op == Op.SREM && i.op(1) instanceof Const d && d.value != 0) return Math.abs(d.value) - 1;
-            if (i.op == Op.SELECT && i.op(1) instanceof Instruction a && a.op == Op.SREM
-                    && i.op(2) instanceof Instruction b && b.op == Op.SREM) return Math.max(magnitude(a), magnitude(b));
+            if (i.op == Op.SELECT && depth > 0) return Math.max(magnitude(i.op(1), depth - 1), magnitude(i.op(2), depth - 1));
             if (i.op == Op.SEXT && i.op(0).ty == Ty.I8) return 128;
             if (i.op == Op.ZEXT && i.op(0).ty == Ty.I8) return 255;
         }
@@ -149,7 +151,7 @@ public final class StrengthReduce {
         boolean biasedSum = x instanceof Instruction add && add.op == Op.ADD && Simplify.isConst(add.op(1), abs)
                 && 3 * abs <= Integer.MAX_VALUE && add.op(0) instanceof Instruction a && (a.op == Op.ADD || a.op == Op.SUB);
         Value v = biasedSum ? ((Instruction) x).op(0) : x;
-        if (remainder && v instanceof Instruction a && (a.op == Op.ADD || a.op == Op.SUB)
+        if (remainder && abs <= 1 << 30 && v instanceof Instruction a && (a.op == Op.ADD || a.op == Op.SUB)
                 && magnitude(a.op(0)) + magnitude(a.op(1)) < 2 * abs) {
             Value high = emit(at, Instruction.icmp("sge", v, Const.i32(abs)));
             // A nonnegative increment cannot push a previous remainder below -m.
@@ -204,6 +206,17 @@ public final class StrengthReduce {
             q = bin(at, Op.SUB, low, sign);
         }
         return d < 0 ? bin(at, Op.SUB, Const.i32(0), q) : q;
+    }
+
+    /** Without a bound, x >= 0 still holds below a dominating edge x < c (false) or x > c (true) with c >= 0. */
+    private static long guarded(Value x, BasicBlock b, long hi) {
+        for (BasicBlock p; hi < 0 && dom.isReachable(b) && (p = dom.idom.get(b)) != b; b = p) {
+            Instruction t = p.terminator();
+            if (dom.preds.get(b).size() == 1 && t.op == Op.CONDBR && t.op(0) instanceof Instruction c && c.op == Op.ICMP
+                    && c.op(0) == x && c.op(1) instanceof Const k && k.value >= 0
+                    && c.pred.startsWith(t.targets.get(1) == b ? "sl" : "sg")) return Integer.MAX_VALUE;
+        }
+        return hi;
     }
 
     private static Value scaled(Instruction at, Value x, long factor) {

@@ -10,16 +10,13 @@ import impl.ir.Value;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * Small llvm.memset / llvm.memmove (struct copies, zeroing of small locals)
+/** Small llvm.memset / llvm.memmove (struct copies, zeroing of small locals)
  * become explicit word loads and stores. clang -O0 turns these intrinsics
  * into calls of the C library, which cost far more than a few moves; as
  * plain loads and stores they are also visible to value numbering.
- *
  * Every SPL object is a sequence of i32 words (no padding), so an object of
  * n bytes is accessed as [n/4 x i32]. A copy loads all words before storing
- * any, which is correct even when source and destination are the same object.
- */
+ * any, which is correct even when source and destination are the same object. */
 public final class ExpandMemOps {
     private static final long MAX_BYTES = 64;
 

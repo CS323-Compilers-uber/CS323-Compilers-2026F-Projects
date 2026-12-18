@@ -14,8 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/**
- * If-conversion: a short conditional arm is executed unconditionally and its
+/** If-conversion: a short conditional arm is executed unconditionally and its
  * effect selected, which removes a branch (expensive when the condition is
  * data dependent, as in a sort's compare-and-swap) and merges blocks.
  *
@@ -24,8 +23,7 @@ import java.util.Set;
  * Never move a call or a potentially trapping division. A speculative
  * array load must use a valid address even when its arm is skipped.
  * A conditional store to a previously accessed location selects the
- * new or old value. A pair of final stores can share a single address.
- */
+ * new or old value. A pair of final stores can share a single address. */
 public final class IfConvert {
     private static final int MAX_ARM = 16;
     private IfConvert() {}

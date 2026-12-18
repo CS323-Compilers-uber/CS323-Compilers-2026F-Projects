@@ -13,9 +13,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-/**
- * Global value numbering over the dominator tree, plus redundant load
- * elimination.
+/** Global value numbering over the dominator tree, plus redundant load elimination.
  *
  * Pure instructions (arithmetic, compares, casts, address computations) are
  * keyed by opcode and operands; an instruction equal to one in a dominating
@@ -26,8 +24,7 @@ import java.util.Map;
  * stored to before, with no possibly-aliasing store or call in between,
  * reuses that value. The known contents flow into a child of the dominator
  * tree only when the child's single predecessor is its parent, so no other
- * path can have changed memory.
- */
+ * path can have changed memory. */
 public final class Gvn {
     private final DomTree dom;
     private final Map<List<Object>, Instruction> table = new HashMap<>();

@@ -4,11 +4,9 @@ import impl.ir.Const;
 import impl.ir.Instruction.Op;
 import impl.ir.Ty;
 
-/**
- * Constant evaluation with LLVM's wrapping semantics. Returns null when the
+/** Constant evaluation with LLVM's wrapping semantics. Returns null when the
  * result would be undefined (division by zero, INT_MIN / -1, an oversized
- * shift): such an operation is left in the program as written.
- */
+ * shift): such an operation is left in the program as written. */
 public final class Fold {
     private Fold() {}
 

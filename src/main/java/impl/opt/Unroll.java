@@ -267,6 +267,9 @@ public final class Unroll {
             loop.append(q);
             heads.put(p, q);
         }
+        // In U an increasing i from a nonnegative start stays below n (a scan: below the array length).
+        long n = scan ? length : bound instanceof Const e && iv.incoming(guard) instanceof Const st && st.value >= 0 ? e.value : -1;
+        if (pred.equals("slt") && s instanceof Const c && c.value > 0 && n > 0) StrengthReduce.KNOWN.put(heads.get(iv), n);
         // For a unit counter use (i % d + j % d) % d, with at most one correction.
         Map<Instruction, Value> firstRem = new HashMap<>();
         // In a group compute x_j = a^j * x_0 + offset_j, where

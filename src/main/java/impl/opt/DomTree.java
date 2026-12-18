@@ -11,17 +11,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/**
- * Dominator tree of the reachable blocks (Cooper, Harvey and Kennedy, "A
+/** Dominator tree of the reachable blocks (Cooper, Harvey and Kennedy, "A
  * Simple, Fast Dominance Algorithm"): idom is refined over reverse postorder
- * until it no longer changes.
- */
+ * until it no longer changes. */
 public final class DomTree {
     public final Function function;
     public final List<BasicBlock> rpo = new ArrayList<>();
     public final Map<BasicBlock, List<BasicBlock>> preds;
     private final Map<BasicBlock, Integer> order = new HashMap<>();
-    private final Map<BasicBlock, BasicBlock> idom = new HashMap<>();
+    public final Map<BasicBlock, BasicBlock> idom = new HashMap<>();
     private final Map<BasicBlock, List<BasicBlock>> children = new HashMap<>();
 
     public DomTree(Function f) {

@@ -9,14 +9,11 @@ import impl.ir.Ty;
 import impl.ir.Value;
 import java.util.ArrayList;
 
-/**
- * Local rewriting to a fixpoint: constant folding, algebraic identities,
+/** Local rewriting to a fixpoint: constant folding, algebraic identities,
  * boolean clean-up, trivial phis; followed by dead code elimination.
- *
  * The boolean rules undo the int round trip of SPL conditions:
  * icmp ne (zext c), 0 is c itself, so a branch tests the comparison directly
- * and clang -O0 can fuse compare and jump.
- */
+ * and clang -O0 can fuse compare and jump. */
 public final class Simplify {
     private boolean mutated;
 

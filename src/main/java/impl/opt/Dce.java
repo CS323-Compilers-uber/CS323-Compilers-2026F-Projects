@@ -11,11 +11,9 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
-/**
- * Dead code elimination by marking: instructions with side effects are live,
+/** Dead code elimination by marking: instructions with side effects are live,
  * and so is every instruction a live one uses. Everything else (including
- * cycles of phis that only feed each other) is deleted.
- */
+ * cycles of phis that only feed each other) is deleted. */
 public final class Dce {
     private Dce() {}
 

@@ -32,7 +32,10 @@ public final class Inliner {
                 // Allow phis for the small tail loops built above.
                 if (f == g || g.name.equals("main0")
                         || (!tailLoops.contains(g) && (g.blocks.size() > 5 || g.blocks.stream().anyMatch(b -> !b.phis().isEmpty())))
-                        || g.instructionCount() > 60 || f.instructionCount() > 4000) continue;
+                        || g.instructionCount() > 200 || f.instructionCount() > 4000) continue;
+                // Spend extra space on short quotient chains that also need the remainders.
+                if (g.instructionCount() > 60 && (!tailLoops.contains(g) || g.blocks.stream().flatMap(b -> b.insts.stream())
+                        .noneMatch(i -> i.op == Op.SREM && i.op(1) instanceof Const d && d.value >= 4))) continue;
                 if (calls(g).stream().noneMatch(i -> i.callee == g)) inline(f, call, copy(f, call));
             }
         }
@@ -40,33 +43,14 @@ public final class Inliner {
             // Do not multiply local array space in a recursive frame.
             if (f.name.equals("main0") || f.params.size() > 2
                     || f.entry().insts.stream().anyMatch(i -> i.op == Op.ALLOCA)) continue;
-            // Beyond two doublings, only expand a single recursive site.
-            for (int round = 0; round < 4 && f.instructionCount() <= 120; round++) {
+            // Constant quotients compose across calls. Cap other trees at four copies per round.
+            for (int round = 0; round < 4; round++) {
                 List<Instruction> sites = calls(f).stream().filter(i -> i.callee == f).toList();
-                if (sites.isEmpty() || sites.size() > 4 || (round >= 2 && sites.size() > 1)) break;
+                if (sites.isEmpty() || sites.size() > 16 || f.instructionCount() > (sites.size() == 1 ? 120 : 200)) break;
+                if (sites.size() > 4 && sites.stream().flatMap(i -> i.operands().stream()).noneMatch(v ->
+                        v instanceof Instruction q && q.op == Op.SDIV && q.op(1) instanceof Const)) sites = sites.subList(0, 4);
                 List<List<BasicBlock>> bodies = sites.stream().map(site -> copy(f, site)).toList();
                 for (int k = 0; k < sites.size(); k++) inline(f, sites.get(k), bodies.get(k));
-            }
-            // Branching recursion: check the base case before the next call.
-            List<Instruction> pending = calls(f).stream().filter(i -> i.callee == f).toList();
-            BasicBlock entry = f.entry();
-            if (f.params.size() != 1 || f.retTy != Ty.I32 || pending.size() < 2 || pending.size() > 16
-                    || entry.insts.size() != 2
-                    || entry.insts.get(0).op != Op.ICMP || entry.terminator().op != Op.CONDBR
-                    || entry.terminator().op(0) != entry.insts.get(0)) continue;
-            BasicBlock base = entry.successors().get(0);
-            if (base.insts.size() != 1 || base.terminator().op != Op.RET) continue;
-            for (Instruction call : pending) {
-                BasicBlock check = f.newBlock("test"), leaf = f.newBlock("base"), recurse = f.newBlock("recur");
-                Instruction cmp = entry.insts.get(0).copy(), ret = base.terminator().copy(), next = call.copy();
-                cmp.replaceOperand(f.params.get(0), call.op(0));
-                ret.replaceOperand(f.params.get(0), call.op(0));
-                check.append(cmp);
-                check.append(Instruction.condbr(cmp, leaf, recurse));
-                leaf.append(ret);
-                recurse.append(next);
-                recurse.append(Instruction.ret(next));
-                inline(f, call, List.of(check, leaf, recurse));
             }
         }
     }
@@ -84,9 +68,9 @@ public final class Inliner {
         Instruction ret = back.terminator();
         if (back == head || ret.op != Op.RET || ret.op(0) != call || call.users.size() != 1
                 || back.insts.get(back.insts.size() - 2) != call) return false;
-        // Expose longer chains for signed division, retaining each early exit.
+        // Expose constant divisions for folding, retaining each early exit.
         boolean quotient = call.operands().stream().anyMatch(v -> v instanceof Instruction q && q.op == Op.SDIV
-                && unknownSeeds.contains(q.op(0)) && q.op(1) instanceof Const d && d.value > 1);
+                && q.op(1) instanceof Const d && d.value > 1 && (Long.bitCount(d.value) != 1 || unknownSeeds.contains(q.op(0))));
         if (quotient || call.operands().stream().anyMatch(v -> v instanceof Instruction i
                 && (i.op == Op.SREM || i.op == Op.SDIV) && !(i.op(1) instanceof Const))) {
             for (int r = quotient ? 4 : 2; r > 0 && f.instructionCount() <= (quotient ? 120 : 12); r--) {

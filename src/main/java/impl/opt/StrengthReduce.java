@@ -113,7 +113,7 @@ public final class StrengthReduce {
         return emit(at, Instruction.binary(op, a, b));
     }
 
-    /** Upper bound on the magnitude of an i32. A phi holds one of its other inputs; a counter stays below its bound. */
+    /** Bound |x|. During unrolling a phi with just its initial input still lacks the backedge. */
     static long magnitude(Value v) {
         return magnitude(v, 3);
     }
@@ -121,7 +121,7 @@ public final class StrengthReduce {
     private static long magnitude(Value v, int depth) {
         if (v instanceof Const c) return Math.abs(c.value);
         if (KNOWN.containsKey(v)) return KNOWN.get(v);
-        if (v instanceof Instruction p && p.op == Op.PHI && depth > 0) return Bounds.counter(p, 0) >= 0 ? Bounds.counter(p, 0)
+        if (v instanceof Instruction p && p.op == Op.PHI && p.numOps() > 1 && depth > 0) return Bounds.counter(p, 0) >= 0 ? Bounds.counter(p, 0)
                 : p.operands().stream().mapToLong(in -> in == p ? 0 : magnitude(in, depth - 1)).max().orElse(0);
         if (v instanceof Instruction i) {
             if (depth > 0 && (i.op == Op.ADD || i.op == Op.SUB))
@@ -168,39 +168,27 @@ public final class StrengthReduce {
             Value sign = hi >= 0 ? Const.i32(0) : bin(at, Op.ASHR, x, Const.i32(31));
             Value bias = bin(at, Op.LSHR, sign, Const.i32(32 - k));
             Value biased = bin(at, Op.ADD, x, bias);
-            if (remainder) {
-                // x - (biased & -2^k)
-                Value rounded = bin(at, Op.AND, biased, Const.i32(-abs));
-                return bin(at, Op.SUB, x, rounded);
-            }
+            if (remainder) return bin(at, Op.SUB, x, bin(at, Op.AND, biased, Const.i32(-abs)));
             q = bin(at, Op.ASHR, biased, Const.i32(k));
         } else {
             // If |x| is small, the same reciprocal division fits entirely in i32.
             long max = hi >= 0 ? Math.min(hi, magnitude(x)) : magnitude(x);
             int s = 64 - Long.numberOfLeadingZeros(max * abs);
             long magic = (1L << s) / abs + 1;
-            // If x = a*c + b fits in i32, fold c into the magic multiplier.
-            // The two products are independent, and their sum equals x*M in i64.
+            // Distribute the wide multiply only if a*c+b cannot wrap.
             Value product;
-            if (s < 31 && max * magic <= Integer.MAX_VALUE) {
-                product = bin(at, Op.MUL, x, Const.i32(magic));
-            } else if (x instanceof Instruction add && add.op == Op.ADD
-                    && add.op(0) instanceof Instruction mul && mul.op == Op.MUL
-                    && mul.op(1) instanceof Const c
-                    && magnitude(mul.op(0)) * Math.abs(c.value) + magnitude(add.op(1)) <= Integer.MAX_VALUE) {
-                Value left = scaled(at, mul.op(0), c.value * magic);
-                product = bin(at, Op.ADD, left, scaled(at, add.op(1), magic));
-            } else {
-                product = scaled(at, x, magic);
-            }
+            if (s < 31 && max * magic <= Integer.MAX_VALUE) product = bin(at, Op.MUL, x, Const.i32(magic));
+            else if (x instanceof Instruction add && add.op == Op.ADD && add.op(0) instanceof Instruction mul
+                    && mul.op == Op.MUL && mul.op(1) instanceof Const c
+                    && magnitude(mul.op(0)) * Math.abs(c.value) + magnitude(add.op(1)) <= Integer.MAX_VALUE)
+                product = bin(at, Op.ADD, scaled(at, mul.op(0), c.value * magic), scaled(at, add.op(1), magic));
+            else product = scaled(at, x, magic);
             Value low = bin(at, Op.ASHR, product, Const.of(product.ty, s));
             if (low.ty == Ty.I64) low = emit(at, Instruction.cast(Op.TRUNC, low, Ty.I32));
             Value sign = hi >= 0 ? Const.i32(0) : bin(at, Op.ASHR, x, Const.i32(31));
             if (remainder) {
-                // x - (low - sign) * |d|. The sign correction can run in
-                // parallel with the multiply, even for a negative dividend.
-                Value correction = bin(at, Op.AND, sign, Const.i32(-abs));
-                Value adjusted = bin(at, Op.ADD, x, correction);
+                // Compute x + (sign & -abs) in parallel with low * abs.
+                Value adjusted = bin(at, Op.ADD, x, bin(at, Op.AND, sign, Const.i32(-abs)));
                 return bin(at, Op.SUB, adjusted, bin(at, Op.MUL, low, Const.i32(abs)));
             }
             q = bin(at, Op.SUB, low, sign);
@@ -220,8 +208,7 @@ public final class StrengthReduce {
     }
 
     private static Value scaled(Instruction at, Value x, long factor) {
-        Value wide = emit(at, Instruction.cast(Op.SEXT, x, Ty.I64));
-        return bin(at, Op.MUL, wide, Const.of(Ty.I64, factor));
+        return bin(at, Op.MUL, emit(at, Instruction.cast(Op.SEXT, x, Ty.I64)), Const.of(Ty.I64, factor));
     }
 
     private static Value pow(Instruction at) {

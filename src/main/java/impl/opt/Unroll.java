@@ -130,6 +130,12 @@ public final class Unroll {
         boolean retry = unitTail && body.stream().anyMatch(i -> (i.op == Op.SDIV || i.op == Op.SREM)
                 && i.op(0) == iv && !(i.op(1) instanceof Const));
         if (retry) k = 2;
+        // Repeat a whole number of periods, so a counter remainder is constant in each lane.
+        for (Instruction i : body) if (i.op == Op.SREM && i.op(0) == iv
+                && i.op(1) instanceof Const d && d.value > 1 && d.value <= k) {
+            k -= k % d.value;
+            break;
+        }
         Chain chain = Bounds.upper(iv, 1) >= 0 ? chain(phis, b, pre, k) : null;
         Map<Value, Long> hi = !scan && (chain == null || chain.total == null) && pred.equals("slt") && Simplify.isConst(s, 1)
                 && iv.incoming(pre) instanceof Const ? Bounds.residues(b) : Map.of();
@@ -323,10 +329,33 @@ public final class Unroll {
                     if (j + 1 == k) {
                         Value x = append(loop, Instruction.binary(Op.ADD, even, odd));
                         Const d = Const.of(x.ty, ((Const) i.op(1)).value);
-                        result = plan.once ? reduceOnce(loop, x, d) : append(loop, Instruction.binary(Op.SREM, x, d));
+                        result = plan.once ? reduceOnce(loop, x, d, d) : append(loop, Instruction.binary(Op.SREM, x, d));
                         if (plan.wide) result = append(loop, Instruction.cast(Op.TRUNC, result, Ty.I32));
                     }
                     next.put(i, result);
+                    continue;
+                }
+                // For x*d < 2^32 the low product x*ceil(2^32/d) orders nonnegative
+                // residues exactly: rounding moves x/d forward by less than 1/d.
+                if (i.op == Op.ICMP && i.pred.equals("slt") && i.op(1) instanceof Const c
+                        && i.op(0) instanceof Instruction r && r.op == Op.SREM && r.op(1) instanceof Const d
+                        && r.users.size() == 1 && c.value > 0 && c.value < d.value
+                        && hi.getOrDefault(r.op(0), -1L) >= d.value && hi.get(r.op(0)) * d.value < (1L << 32)) {
+                    long magic = ((1L << 32) + d.value - 1) / d.value;
+                    Value arg = lookup(next, r.op(0));
+                    // Drop inner %d in a difference. Add a multiple of d large enough to stay nonnegative.
+                    if (r.op(0) instanceof Instruction a && a.op == Op.ADD && Simplify.same(a.op(1), d)
+                            && a.op(0) instanceof Instruction z && z.op == Op.SUB
+                            && z.op(0) instanceof Instruction left && left.op == Op.SREM && Simplify.same(left.op(1), d)
+                            && z.op(1) instanceof Instruction right && right.op == Op.SREM && Simplify.same(right.op(1), d)
+                            && left.users.size() == 1 && right.users.size() == 1
+                            && hi.containsKey(left.op(0)) && hi.containsKey(right.op(0))
+                            && hi.get(left.op(0)) + hi.get(right.op(0)) + d.value < (1L << 32) / d.value) {
+                        Value diff = append(loop, Instruction.binary(Op.SUB, lookup(next, left.op(0)), lookup(next, right.op(0))));
+                        arg = append(loop, Instruction.binary(Op.ADD, diff, Const.i32((hi.get(right.op(0)) / d.value + 1) * d.value)));
+                    }
+                    Value x = append(loop, Instruction.binary(Op.MUL, arg, Const.i32(magic)));
+                    next.put(i, append(loop, Instruction.icmp("ult", x, Const.i32(c.value * magic))));
                     continue;
                 }
                 if (i.op == Op.SREM && i.op(1) instanceof Const m && m.value > 1 && hi.containsKey(i.op(0))) {
@@ -339,12 +368,19 @@ public final class Unroll {
                 if (divisor != null && (i.op == Op.SDIV || i.op == Op.SREM) && i.op(0) == iv && i.op(1) == divisor) {
                     Value x = append(loop, Instruction.binary(Op.ADD, remainder, Const.i32(j)));
                     if (j == 0) next.put(i, i.op == Op.SREM ? remainder : quotient);
-                    else if (i.op == Op.SREM) next.put(i, reduceOnce(loop, x, divisor));
+                    else if (i.op == Op.SREM) next.put(i, reduceOnce(loop, x, divisor, divisor));
                     else {
                         Value carry = append(loop, Instruction.icmp("sge", x, divisor));
                         Value more = append(loop, Instruction.binary(Op.ADD, quotient, Const.i32(1)));
                         next.put(i, append(loop, Instruction.select(carry, more, quotient)));
                     }
+                    continue;
+                }
+                // (i+j)%d == 0 iff i%d == (-j mod d) for a nonnegative unit counter.
+                if (i.op == Op.ICMP && (i.pred.equals("eq") || i.pred.equals("ne")) && Simplify.isConst(i.op(1), 0)
+                        && i.op(0) instanceof Instruction r && firstRem.containsKey(r) && r.op(0) == iv) {
+                    long d = ((Const) r.op(1)).value;
+                    next.put(i, append(loop, Instruction.icmp(i.pred, firstRem.get(r), Const.i32(Math.floorMod(-j, d)))));
                     continue;
                 }
                 // For x <= -d, the signed remainder crosses its boundary at 1.
@@ -357,6 +393,7 @@ public final class Unroll {
                             Value low = append(loop, Instruction.icmp("sle", x, Const.i32(-d.value)));
                             cutoff = append(loop, Instruction.select(low, Const.i32(1), d));
                         }
+                        if (unit && i.op(0) == iv && k % d.value == 0) x = iv.incoming(guard);
                         firstRem.put(i, append(loop, Instruction.binary(Op.SREM, x, d)));
                         next.put(i, firstRem.get(i));
                     } else {
@@ -455,12 +492,9 @@ public final class Unroll {
         // Compose repeated (a*p+c)%m at compile time. Each copy can then
         // read the same seed instead of waiting for the previous remainder.
         if (rem.op(0) instanceof Instruction add) {
-            Value base = add;
-            long inc = 0;
-            if (add.op == Op.ADD && add.op(1) instanceof Const c) {
-                base = add.op(0);
-                inc = c.value;
-            }
+            boolean hasBias = add.op == Op.ADD && add.op(1) instanceof Const;
+            Value base = hasBias ? add.op(0) : add;
+            long inc = hasBias ? ((Const) add.op(1)).value : 0;
             long a = 1;
             if (base instanceof Instruction mul && (mul.op == Op.MUL || mul.op == Op.SHL)
                     && mul.op(1) instanceof Const c) {
@@ -473,26 +507,25 @@ public final class Unroll {
                     scale = scale * a % m.value;
                     bias = (bias * a + inc) % m.value;
                 }
-                long max = (m.value - 1) * scale + bias;
-                if (max <= Integer.MAX_VALUE || m.value <= (1L << 21)) {
-                    Value product = append(loop, Instruction.binary(Op.MUL, heads.get(p), Const.i32(scale)));
-                    x = append(loop, Instruction.binary(Op.ADD, product, Const.i32(bias)));
-                    high = max;
-                }
-                if (high > Integer.MAX_VALUE) {
-                    // For m <= 2^21, seed * u + v fits in 63 bits. Rounding
-                    // both coefficients up adds less than m/2^bits <= 1/m.
-                    int bits = 2 * (64 - Long.numberOfLeadingZeros(m.value - 1));
+                if (a != 1 && m.value <= (1L << 21)) {
+                    // Keep the fractional part of (seed*scale+bias)/m. The two upward
+                    // roundings add less than m/2^bits <= 1/m, so floor(frac*m) is exact.
+                    int bits = Math.max(32, 2 * (64 - Long.numberOfLeadingZeros(m.value - 1)));
                     long u = ((scale << bits) + m.value - 1) / m.value;
                     long v = ((bias << bits) + m.value - 1) / m.value;
                     Value seed = heads.get(p);
-                    Value wide = append(loop, Instruction.cast(Op.ZEXT, seed, Ty.I64));
-                    Value prod = append(loop, Instruction.binary(Op.MUL, wide, Const.of(Ty.I64, u)));
-                    Value y = append(loop, Instruction.binary(Op.ADD, prod, Const.of(Ty.I64, v)));
-                    Value q = append(loop, Instruction.binary(Op.LSHR, y, Const.of(Ty.I64, bits)));
-                    Value low = append(loop, Instruction.cast(Op.TRUNC, q, Ty.I32));
-                    Value mult = append(loop, Instruction.binary(Op.MUL, low, m));
-                    return append(loop, Instruction.binary(Op.SUB, x, mult));
+                    if (bits > 32) seed = append(loop, Instruction.cast(Op.ZEXT, seed, Ty.I64));
+                    Value prod = append(loop, Instruction.binary(Op.MUL, seed, Const.of(seed.ty, u)));
+                    Value y = append(loop, Instruction.binary(Op.ADD, prod, Const.of(seed.ty, v)));
+                    Value frac = bits == 32 ? append(loop, Instruction.cast(Op.ZEXT, y, Ty.I64))
+                            : append(loop, Instruction.binary(Op.AND, y, Const.of(Ty.I64, (1L << bits) - 1)));
+                    Value scaled = append(loop, Instruction.binary(Op.MUL, frac, Const.of(Ty.I64, m.value)));
+                    Value r = append(loop, Instruction.binary(Op.LSHR, scaled, Const.of(Ty.I64, bits)));
+                    return append(loop, Instruction.cast(Op.TRUNC, r, Ty.I32));
+                }
+                if (a == 1 && m.value <= (1L << 30)) {
+                    x = append(loop, Instruction.binary(Op.ADD, heads.get(p), Const.i32(bias)));
+                    high = m.value - 1 + bias;
                 }
             }
         }
@@ -547,11 +580,7 @@ public final class Unroll {
         return new Sum(p, terms, wide, !wide && max < 2 * d.value);
     }
 
-    /** One conditional subtraction suffices in [0, 2*d). */
-    private static Value reduceOnce(BasicBlock b, Value x, Value d) {
-        return reduceOnce(b, x, d, d);
-    }
-
+    /** A single subtraction at cutoff corrects the remainder of a bounded sum. */
     private static Value reduceOnce(BasicBlock b, Value x, Value d, Value cutoff) {
         Value less = append(b, Instruction.icmp("slt", x, cutoff));
         Value sub = append(b, Instruction.binary(Op.SUB, x, d));
@@ -621,6 +650,7 @@ public final class Unroll {
 
     private static Instruction cloneWith(Instruction i, Map<Value, Value> map) {
         Instruction c = i.copy();
+        if (i.op == Op.SELECT && StrengthReduce.KNOWN.containsKey(i)) StrengthReduce.KNOWN.put(c, StrengthReduce.KNOWN.get(i));
         for (int j = 0; j < i.numOps(); j++) c.setOperand(j, lookup(map, i.op(j)));
         return c;
     }

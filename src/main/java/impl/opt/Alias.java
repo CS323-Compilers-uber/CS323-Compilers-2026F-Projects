@@ -62,11 +62,15 @@ public final class Alias {
     }
 
     public static boolean mayAlias(Value p, Value q) {
+        // p 和 q 是否相同
         if (p == q) return true;
         Value rp = root(p);
         Value rq = root(q);
+        // root 是否不同
         if (rp != rq) {
+            // 两个不同的 Global 或 ALLOCA
             if (isObject(rp) && isObject(rq)) return false;
+            // Argument 和当前函数的 ALLOCA
             if (rp instanceof Argument && isAlloca(rq)) return false;
             if (rq instanceof Argument && isAlloca(rp)) return false;
             return true;
@@ -78,7 +82,9 @@ public final class Alias {
         for (int k = 0; k < a.size(); k++) {
             // Indices are comparable only when they step through the same type
             // (a struct seen as [n x i32] words has different index meanings).
+            // 只有在两条路径当前层的类型相同时，才继续直接比较索引
             if (!a.get(k).typeText.equals(b.get(k).typeText)) return true;
+            // 判断某一层的常量索引是否不同
             if (
                 a.get(k).op(2) instanceof Const x &&
                 b.get(k).op(2) instanceof Const y &&

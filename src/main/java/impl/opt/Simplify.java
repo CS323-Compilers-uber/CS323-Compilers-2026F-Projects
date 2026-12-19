@@ -86,6 +86,7 @@ public final class Simplify {
             ca.value,
             cb.value
         );
+        // 将常量统一放到右边
         if (
             i.op.isCommutative() && a instanceof Const && !(b instanceof Const)
         ) {
@@ -241,6 +242,8 @@ public final class Simplify {
         if (same(i.op(1), i.op(2))) return i.op(1);
         // Two short-circuited zero tests can share a comparison.
         boolean both = isConst(i.op(2), 0);
+        // (x == 0) && (y == 0) => (x | y) == 0
+        // (x != 0) || (y != 0) => (x | y) != 0
         if (
             i.ty == Ty.I1 &&
             (both || isConst(i.op(1), 1)) &&
@@ -289,6 +292,7 @@ public final class Simplify {
             if (unique == null) {
                 unique = v;
             } else if (!same(unique, v)) {
+                //  消除冗余 PHI
                 return null;
             }
         }
@@ -306,6 +310,7 @@ public final class Simplify {
         return null;
     }
 
+    // 消除分支条件取反
     private Value condbr(Instruction i) {
         // br (!c), T, F -> br c, F, T
         if (

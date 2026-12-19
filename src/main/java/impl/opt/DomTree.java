@@ -19,9 +19,14 @@ import java.util.Set;
 public final class DomTree {
 
     public final Function function;
+    // 逆后序遍历列表
+    // 对于无环 CFG，RPO 就是一种拓扑序
     public final List<BasicBlock> rpo = new ArrayList<>();
+    // 每个基本块的前驱列表
     public final Map<BasicBlock, List<BasicBlock>> preds;
+    // 每个基本块在 RPO 中的下标
     private final Map<BasicBlock, Integer> order = new HashMap<>();
+    // 直接支配者
     private final Map<BasicBlock, BasicBlock> idom = new HashMap<>();
     private final Map<BasicBlock, List<BasicBlock>> children = new HashMap<>();
 
@@ -63,11 +68,13 @@ public final class DomTree {
     }
 
     private void computeIdom() {
+        // 初始化入口块
         BasicBlock entry = rpo.get(0);
         idom.put(entry, entry);
         boolean changed = true;
         while (changed) {
             changed = false;
+            // 沿 RPO 顺序遍历
             for (int i = 1; i < rpo.size(); i++) {
                 BasicBlock b = rpo.get(i);
                 BasicBlock candidate = null;
@@ -81,6 +88,7 @@ public final class DomTree {
                 }
             }
         }
+        // 建立映射 从父节点查找所有直接子节点
         for (BasicBlock b : rpo) children.put(b, new ArrayList<>());
         for (int i = 1; i < rpo.size(); i++) children
             .get(idom.get(rpo.get(i)))
@@ -104,11 +112,28 @@ public final class DomTree {
     }
 
     /** Dominance frontier of every reachable block. */
+    /*
+    A
+   / \
+  ▼   ▼
+┌───┐ C
+│ B │ │
+│ │ │ │
+│ D │ │
+└─┬─┘ │
+   \ /
+    ▼
+    E  ◄── B 的支配边界
+    │
+    F
+    添加phi的位置
+    */
     public Map<BasicBlock, Set<BasicBlock>> frontiers() {
         Map<BasicBlock, Set<BasicBlock>> df = new HashMap<>();
         for (BasicBlock b : rpo) df.put(b, new LinkedHashSet<>());
         for (BasicBlock b : rpo) {
             List<BasicBlock> ps = preds.get(b);
+            // 只考虑拥有多个前驱的基本块
             if (ps.size() < 2) continue;
             for (BasicBlock p : ps) {
                 if (!isReachable(p)) continue;

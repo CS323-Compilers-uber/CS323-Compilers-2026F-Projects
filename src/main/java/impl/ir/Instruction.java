@@ -154,6 +154,7 @@ public final class Instruction extends Value {
     }
 
     public void removeIncoming(BasicBlock from) {
+        // target和from一一对应(index)
         int i = targets.indexOf(from);
         if (i < 0) return;
         removeOperand(i);

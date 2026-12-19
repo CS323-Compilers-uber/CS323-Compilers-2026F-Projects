@@ -44,6 +44,7 @@ public final class Mem2Reg {
 
     public static boolean run(Function f) {
         List<Instruction> allocas = f
+            // 只遍历 entry 基本块
             .entry()
             .insts.stream()
             .filter(i -> i.op == Op.ALLOCA && isPromotable(i))
@@ -54,6 +55,7 @@ public final class Mem2Reg {
     }
 
     static boolean isPromotable(Instruction alloca) {
+        // 分配的是 i32 类型。
         if (!alloca.typeText.equals("i32")) return false;
         for (Instruction user : alloca.users) {
             if (user.op == Op.LOAD) continue;
@@ -68,9 +70,11 @@ public final class Mem2Reg {
     }
 
     private void promote(List<Instruction> allocas) {
+        // 计算支配边界
         Map<BasicBlock, Set<BasicBlock>> df = dom.frontiers();
         for (Instruction alloca : allocas) {
             Set<BasicBlock> defs = new HashSet<>();
+            // 寻找变量的定义块
             for (Instruction user : alloca.users) {
                 if (user.op == Op.STORE) defs.add(user.block);
             }
@@ -83,6 +87,7 @@ public final class Mem2Reg {
                     Instruction phi = Instruction.phi(Ty.I32);
                     d.insert(0, phi);
                     phiAlloca.put(phi, alloca);
+                    // 新插入的 PHI 带来新定义
                     if (!defs.contains(d)) work.push(d);
                 }
             }
@@ -100,18 +105,22 @@ public final class Mem2Reg {
     private void rename(Map<Instruction, Value> initial) {
         Deque<BasicBlock> blocks = new ArrayDeque<>();
         Deque<Map<Instruction, Value>> states = new ArrayDeque<>();
+        // 等待处理的基本块
         blocks.push(function.entry());
         states.push(initial);
         while (!blocks.isEmpty()) {
             BasicBlock b = blocks.pop();
+            // 复制 current
             Map<Instruction, Value> current = new HashMap<>(states.pop());
             for (Instruction i : new ArrayList<>(b.insts)) {
                 if (i.op == Op.PHI && phiAlloca.containsKey(i)) {
                     current.put(phiAlloca.get(i), i);
                 } else if (i.op == Op.LOAD && promoted.contains(i.op(0))) {
+                    // 直接替换为当前值
                     i.replaceAllUsesWith(current.get((Instruction) i.op(0)));
                     i.erase();
                 } else if (i.op == Op.STORE && promoted.contains(i.op(1))) {
+                    // 更新当前值
                     current.put((Instruction) i.op(1), i.op(0));
                     i.erase();
                 }
@@ -137,6 +146,7 @@ public final class Mem2Reg {
     static void lowerPhis(Function f) {
         // With only forward edges the private slot cannot be overwritten before a later
         // use.
+        // 判断是否只有前向边
         Set<BasicBlock> seen = new HashSet<>();
         boolean forward = true;
         for (BasicBlock b : f.blocks) {
@@ -145,6 +155,8 @@ public final class Mem2Reg {
                 false;
         }
         for (BasicBlock b : f.blocks) {
+            // 只处理一个 PHI 的基本块
+            // 限制额外创建的栈槽数量和内存访问开销
             if (b.firstNonPhi() != 1) continue;
             Instruction p = b.insts.get(0);
             if (
@@ -152,15 +164,24 @@ public final class Mem2Reg {
                 p.targets.stream().allMatch(t -> t.terminator().op == Op.CONDBR)
             ) continue;
             if (p.ty != Ty.I32 && p.ty != Ty.PTR) continue;
+            // 创建栈槽与 LOAD
             Instruction slot = Instruction.alloca(p.ty.text);
             f.entry().insert(0, slot);
             Instruction load = Instruction.load(p.ty, slot);
+            // 如果整个函数只有前向边，且该 PHI 只有一个非 PHI 使用位置
+            // 就将 LOAD 尽可能放在使用它的位置之前。
+            // 否则放在原 PHI 区域之后
             Instruction user = p.users.size() == 1 ? p.users.get(0) : null;
             if (
                 forward && user != null && user.op != Op.PHI
             ) user.block.insertBefore(user, load);
             else b.insert(b.firstNonPhi(), load);
             p.replaceAllUsesWith(load);
+            // 在前驱块插入 STORE
+            // %x = phi i32 [10, %A], [20, %B]
+            // =>
+            // store i32 10, ptr %slot
+            // store i32 20, ptr %slot
             for (int k = 0; k < p.numOps(); k++) {
                 BasicBlock pred = p.targets.get(k);
                 pred.insertBefore(

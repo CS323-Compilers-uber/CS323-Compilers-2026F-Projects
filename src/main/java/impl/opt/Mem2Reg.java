@@ -138,10 +138,33 @@ public final class Mem2Reg {
         }
     }
 
+    // 双块循环中，若 PHI 在循环头和回边块各用一次，回边块可以直接
+    // 从同一栈槽重读，避免 -O0 为跨块传递的值再分配一个临时栈槽。
+    private static Instruction latchUse(
+        Instruction phi,
+        Map<BasicBlock, List<BasicBlock>> preds
+    ) {
+        if (phi.numOps() != 2 || phi.users.size() != 2) return null;
+        BasicBlock head = phi.block;
+        Instruction first = phi.users.get(0),
+            second = phi.users.get(1);
+        Instruction use = first.block == head ? second : first;
+        BasicBlock latch = use.block;
+        if (
+            (first.block != head && second.block != head) ||
+            latch == head ||
+            use.op == Op.PHI ||
+            !phi.targets.contains(latch)
+        ) return null;
+        // 只有从循环头直接进入时，才能保证栈槽仍保存本轮的值。
+        List<BasicBlock> incoming = preds.get(latch);
+        return incoming.size() == 1 && incoming.get(0) == head ? use : null;
+    }
+
     /**
      * At -O0, lower a single phi to avoid edge copies without adding many slots.
-     * Each incoming edge overwrites the slot before its next read. Outside
-     * self-loops, skip joins where every store would be speculative.
+     * Skip fully speculative stores except for self-loops and two-block loops
+     * where the latch can reload the value directly.
      */
     static void lowerPhis(Function f) {
         // With only forward edges the private slot cannot be overwritten before a later
@@ -154,16 +177,21 @@ public final class Mem2Reg {
             if (b.successors().stream().anyMatch(seen::contains)) forward =
                 false;
         }
+        Map<BasicBlock, List<BasicBlock>> preds = f.predecessors();
         for (BasicBlock b : f.blocks) {
             // 只处理一个 PHI 的基本块
             // 限制额外创建的栈槽数量和内存访问开销
             if (b.firstNonPhi() != 1) continue;
             Instruction p = b.insts.get(0);
+            if (p.ty != Ty.I32 && p.ty != Ty.PTR) continue;
+            Instruction reloadUser = null;
             if (
                 !p.targets.contains(b) &&
                 p.targets.stream().allMatch(t -> t.terminator().op == Op.CONDBR)
-            ) continue;
-            if (p.ty != Ty.I32 && p.ty != Ty.PTR) continue;
+            ) {
+                reloadUser = latchUse(p, preds);
+                if (reloadUser == null) continue;
+            }
             // 创建栈槽与 LOAD
             Instruction slot = Instruction.alloca(p.ty.text);
             f.entry().insert(0, slot);
@@ -176,6 +204,11 @@ public final class Mem2Reg {
                 forward && user != null && user.op != Op.PHI
             ) user.block.insertBefore(user, load);
             else b.insert(b.firstNonPhi(), load);
+            if (reloadUser != null) {
+                Instruction reload = Instruction.load(p.ty, slot);
+                reloadUser.block.insertBefore(reloadUser, reload);
+                reloadUser.replaceOperand(p, reload);
+            }
             p.replaceAllUsesWith(load);
             // 在前驱块插入 STORE
             // %x = phi i32 [10, %A], [20, %B]

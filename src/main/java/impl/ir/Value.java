@@ -9,6 +9,7 @@ import java.util.List;
  * instruction appears twice.
  */
 public abstract class Value {
+
     public final Ty ty;
     public final List<Instruction> users = new ArrayList<>();
 

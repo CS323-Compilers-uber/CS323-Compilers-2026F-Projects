@@ -20,16 +20,17 @@ import java.util.Set;
  * Promotes int locals from memory to SSA values (Cytron et al.).
  *
  * An alloca of i32 whose address is only loaded from and stored to (never
- * passed on) is promotable. Phis are placed at the iterated dominance
- * frontier of the blocks that store to it; a walk over the dominator tree
- * then replaces every load by the value of the nearest preceding store and
- * fills in the phi operands. The value before any store is 0, which is what
- * SPL's zero-initialization would give anyway (and every load in a valid SPL
- * program follows the declaration's own store).
+ * passed on) is promotable. Phis are placed at the iterated dominance frontier
+ * of the blocks that store to it; a walk over the dominator tree then replaces
+ * every load by the value of the nearest preceding store and fills in the phi
+ * operands. The value before any store is 0, which is what SPL's
+ * zero-initialization would give anyway (and every load in a valid SPL program
+ * follows the declaration's own store).
  *
  * Requires: no unreachable blocks.
  */
 public final class Mem2Reg {
+
     private final Function function;
     private final DomTree dom;
     private final Map<Instruction, Instruction> phiAlloca = new HashMap<>();
@@ -42,27 +43,38 @@ public final class Mem2Reg {
     }
 
     public static boolean run(Function f) {
-        List<Instruction> allocas = f.entry().insts.stream()
-                .filter(i -> i.op == Op.ALLOCA && isPromotable(i)).toList();
+        List<Instruction> allocas = f
+            // 只遍历 entry 基本块
+            .entry()
+            .insts.stream()
+            .filter(i -> i.op == Op.ALLOCA && isPromotable(i))
+            .toList();
         if (allocas.isEmpty()) return false;
         new Mem2Reg(f, allocas).promote(allocas);
         return true;
     }
 
     static boolean isPromotable(Instruction alloca) {
+        // 分配的是 i32 类型。
         if (!alloca.typeText.equals("i32")) return false;
         for (Instruction user : alloca.users) {
             if (user.op == Op.LOAD) continue;
-            if (user.op == Op.STORE && user.op(1) == alloca && user.op(0) != alloca) continue;
+            if (
+                user.op == Op.STORE &&
+                user.op(1) == alloca &&
+                user.op(0) != alloca
+            ) continue;
             return false;
         }
         return true;
     }
 
     private void promote(List<Instruction> allocas) {
+        // 计算支配边界
         Map<BasicBlock, Set<BasicBlock>> df = dom.frontiers();
         for (Instruction alloca : allocas) {
             Set<BasicBlock> defs = new HashSet<>();
+            // 寻找变量的定义块
             for (Instruction user : alloca.users) {
                 if (user.op == Op.STORE) defs.add(user.block);
             }
@@ -75,6 +87,7 @@ public final class Mem2Reg {
                     Instruction phi = Instruction.phi(Ty.I32);
                     d.insert(0, phi);
                     phiAlloca.put(phi, alloca);
+                    // 新插入的 PHI 带来新定义
                     if (!defs.contains(d)) work.push(d);
                 }
             }
@@ -85,22 +98,29 @@ public final class Mem2Reg {
         for (Instruction alloca : allocas) alloca.erase();
     }
 
-    /** Walks the dominator tree with an explicit stack; each block sees the values live at its idom's end. */
+    /**
+     * Walks the dominator tree with an explicit stack; each block sees the values
+     * live at its idom's end.
+     */
     private void rename(Map<Instruction, Value> initial) {
         Deque<BasicBlock> blocks = new ArrayDeque<>();
         Deque<Map<Instruction, Value>> states = new ArrayDeque<>();
+        // 等待处理的基本块
         blocks.push(function.entry());
         states.push(initial);
         while (!blocks.isEmpty()) {
             BasicBlock b = blocks.pop();
+            // 复制 current
             Map<Instruction, Value> current = new HashMap<>(states.pop());
             for (Instruction i : new ArrayList<>(b.insts)) {
                 if (i.op == Op.PHI && phiAlloca.containsKey(i)) {
                     current.put(phiAlloca.get(i), i);
                 } else if (i.op == Op.LOAD && promoted.contains(i.op(0))) {
+                    // 直接替换为当前值
                     i.replaceAllUsesWith(current.get((Instruction) i.op(0)));
                     i.erase();
                 } else if (i.op == Op.STORE && promoted.contains(i.op(1))) {
+                    // 更新当前值
                     current.put((Instruction) i.op(1), i.op(0));
                     i.erase();
                 }

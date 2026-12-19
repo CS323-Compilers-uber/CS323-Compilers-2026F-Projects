@@ -10,6 +10,7 @@ import java.util.Map;
  * operand it is its address; calls refer to it through Instruction.callee.
  */
 public final class Function extends Value {
+
     public final String name;
     public final Ty retTy;
     public final List<Argument> params = new ArrayList<>();
@@ -39,12 +40,15 @@ public final class Function extends Value {
 
     /** A block with a fresh label; the caller decides where it goes in blocks. */
     public BasicBlock newBlock(String base) {
-        BasicBlock b = new BasicBlock(base + "." + (++counter));
+        BasicBlock b = new BasicBlock(base + "." + ++counter);
         b.parent = this;
         return b;
     }
 
-    /** Predecessor lists in block order; a block reached by two edges of one branch is listed twice. */
+    /**
+     * Predecessor lists in block order; a block reached by two edges of one branch
+     * is listed twice.
+     */
     public Map<BasicBlock, List<BasicBlock>> predecessors() {
         Map<BasicBlock, List<BasicBlock>> preds = new LinkedHashMap<>();
         for (BasicBlock b : blocks) preds.put(b, new ArrayList<>());

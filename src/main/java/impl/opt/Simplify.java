@@ -15,6 +15,7 @@ import java.util.ArrayList;
  * icmp ne (zext c), 0 is c itself, so a branch tests the comparison directly
  * and clang -O0 can fuse compare and jump. */
 public final class Simplify {
+
     private boolean mutated;
 
     private Simplify() {}
@@ -43,7 +44,12 @@ public final class Simplify {
 
     static boolean same(Value a, Value b) {
         if (a == b) return true;
-        return a instanceof Const x && b instanceof Const y && x.ty == y.ty && x.value == y.value;
+        return (
+            a instanceof Const x &&
+            b instanceof Const y &&
+            x.ty == y.ty &&
+            x.value == y.value
+        );
     }
 
     static boolean isConst(Value v, long value) {
@@ -71,8 +77,16 @@ public final class Simplify {
     private Value binary(Instruction i) {
         Value a = i.op(0);
         Value b = i.op(1);
-        if (a instanceof Const ca && b instanceof Const cb) return Fold.binary(i.op, i.ty, ca.value, cb.value);
-        if (i.op.isCommutative() && a instanceof Const && !(b instanceof Const)) {
+        if (a instanceof Const ca && b instanceof Const cb) return Fold.binary(
+            i.op,
+            i.ty,
+            ca.value,
+            cb.value
+        );
+        // 将常量统一放到右边
+        if (
+            i.op.isCommutative() && a instanceof Const && !(b instanceof Const)
+        ) {
             i.setOperand(0, b);
             i.setOperand(1, a);
             mutated = true;
@@ -84,8 +98,12 @@ public final class Simplify {
             case ADD -> {
                 if (isConst(b, 0)) return a;
                 // (x + c1) + c2 -> x + (c1 + c2)
-                if (b instanceof Const cb && a instanceof Instruction ai && ai.op == Op.ADD
-                        && ai.op(1) instanceof Const c1) {
+                if (
+                    b instanceof Const cb &&
+                    a instanceof Instruction ai &&
+                    ai.op == Op.ADD &&
+                    ai.op(1) instanceof Const c1
+                ) {
                     i.setOperand(0, ai.op(0));
                     i.setOperand(1, Const.of(i.ty, c1.value + cb.value));
                     mutated = true;
@@ -96,7 +114,10 @@ public final class Simplify {
                 if (a == b) return Const.of(i.ty, 0);
                 if (b instanceof Const cb) {
                     // x - c -> x + (-c), so additions of constants combine
-                    return insertBefore(i, Instruction.binary(Op.ADD, a, Const.of(i.ty, -cb.value)));
+                    return insertBefore(
+                        i,
+                        Instruction.binary(Op.ADD, a, Const.of(i.ty, -cb.value))
+                    );
                 }
             }
             case MUL -> {
@@ -105,14 +126,30 @@ public final class Simplify {
             }
             case SDIV -> {
                 if (isConst(b, 1)) return a;
-                if (i.ty == Ty.I32 && b instanceof Const d && d.value > 1 && a instanceof Instruction q
-                        && q.op == Op.SDIV && q.op(1) instanceof Const c && c.value > 1
-                        // Let StrengthReduce reuse q/d for q%d before composing divisions.
-                        && q.users.stream().noneMatch(u -> u.op == Op.SREM && u.op(0) == q && same(u.op(1), d))) {
+                if (
+                    i.ty == Ty.I32 &&
+                    b instanceof Const d &&
+                    d.value > 1 &&
+                    a instanceof Instruction q &&
+                    q.op == Op.SDIV &&
+                    q.op(1) instanceof Const c &&
+                    c.value > 1 &&
+                    // Let StrengthReduce reuse q/d for q%d before composing divisions.
+                    q.users
+                        .stream()
+                        .noneMatch(
+                            u ->
+                                u.op == Op.SREM &&
+                                u.op(0) == q &&
+                                same(u.op(1), d)
+                        )
+                ) {
                     long product = c.value * d.value;
-                    if (product > (1L << 31)) return Const.i32(0);
-                    if (product <= Integer.MAX_VALUE)
-                        return insertBefore(i, Instruction.binary(Op.SDIV, q.op(0), Const.i32(product)));
+                    if (product > 1L << 31) return Const.i32(0);
+                    if (product <= Integer.MAX_VALUE) return insertBefore(
+                        i,
+                        Instruction.binary(Op.SDIV, q.op(0), Const.i32(product))
+                    );
                 }
             }
             case SREM -> {
@@ -132,11 +169,24 @@ public final class Simplify {
             case XOR -> {
                 if (isConst(b, 0)) return a;
                 if (a == b) return Const.of(i.ty, 0);
-                if (i.ty == Ty.I1 && isConst(b, 1) && a instanceof Instruction ai) {
+                if (
+                    i.ty == Ty.I1 &&
+                    isConst(b, 1) &&
+                    a instanceof Instruction ai
+                ) {
                     // !!c -> c ; !(x < y) -> x >= y
-                    if (ai.op == Op.XOR && isConst(ai.op(1), 1)) return ai.op(0);
+                    if (ai.op == Op.XOR && isConst(ai.op(1), 1)) return ai.op(
+                        0
+                    );
                     if (ai.op == Op.ICMP && ai.users.size() == 1) {
-                        return insertBefore(i, Instruction.icmp(Fold.inverse(ai.pred), ai.op(0), ai.op(1)));
+                        return insertBefore(
+                            i,
+                            Instruction.icmp(
+                                Fold.inverse(ai.pred),
+                                ai.op(0),
+                                ai.op(1)
+                            )
+                        );
                     }
                 }
             }
@@ -162,22 +212,44 @@ public final class Simplify {
         }
         if (a == b) return Const.i1(Fold.compare(i.pred, a.ty, 0, 0));
         // A signed constant outside [-bound,bound] compares like it does with zero.
-        if (a.ty == Ty.I32 && b instanceof Const c && !i.pred.startsWith("u")
-                && Math.abs(c.value) > StrengthReduce.magnitude(a))
-            return Const.i1(Fold.compare(i.pred, a.ty, 0, c.value));
+        if (
+            a.ty == Ty.I32 &&
+            b instanceof Const c &&
+            !i.pred.startsWith("u") &&
+            Math.abs(c.value) > StrengthReduce.magnitude(a)
+        ) return Const.i1(Fold.compare(i.pred, a.ty, 0, c.value));
         // A zero-extended boolean has only two possible comparison outcomes.
-        if (a instanceof Instruction z && z.op == Op.ZEXT && z.op(0).ty == Ty.I1 && b instanceof Const cb) {
+        if (
+            a instanceof Instruction z &&
+            z.op == Op.ZEXT &&
+            z.op(0).ty == Ty.I1 &&
+            b instanceof Const cb
+        ) {
             boolean zero = Fold.compare(i.pred, a.ty, 0, cb.value);
             boolean one = Fold.compare(i.pred, a.ty, 1, cb.value);
             if (zero == one) return Const.i1(zero);
-            return one ? z.op(0) : insertBefore(i, Instruction.binary(Op.XOR, z.op(0), Const.i1(true)));
+            return one
+                ? z.op(0)
+                : insertBefore(
+                      i,
+                      Instruction.binary(Op.XOR, z.op(0), Const.i1(true))
+                  );
         }
         // x % 2^k == 0 (or != 0): a remainder is zero exactly when the low k bits are,
         // whatever the sign of x, so the remainder's sign fix-up is not needed.
-        if ((i.pred.equals("eq") || i.pred.equals("ne")) && isConst(b, 0)
-                && a instanceof Instruction r && r.op == Op.SREM && r.op(1) instanceof Const d
-                && d.value > 1 && Long.bitCount(d.value) == 1) {
-            Instruction low = insertBefore(i, Instruction.binary(Op.AND, r.op(0), Const.of(r.ty, d.value - 1)));
+        if (
+            (i.pred.equals("eq") || i.pred.equals("ne")) &&
+            isConst(b, 0) &&
+            a instanceof Instruction r &&
+            r.op == Op.SREM &&
+            r.op(1) instanceof Const d &&
+            d.value > 1 &&
+            Long.bitCount(d.value) == 1
+        ) {
+            Instruction low = insertBefore(
+                i,
+                Instruction.binary(Op.AND, r.op(0), Const.of(r.ty, d.value - 1))
+            );
             i.setOperand(0, low);
             mutated = true;
         }
@@ -199,20 +271,44 @@ public final class Simplify {
         if (same(i.op(1), i.op(2))) return i.op(1);
         // Two short-circuited zero tests can share a comparison.
         boolean both = isConst(i.op(2), 0);
-        if (i.ty == Ty.I1 && (both || isConst(i.op(1), 1))
-                && i.op(0) instanceof Instruction x && x.op == Op.ICMP && isConst(x.op(1), 0)
-                && i.op(both ? 1 : 2) instanceof Instruction y && y.op == Op.ICMP && isConst(y.op(1), 0)
-                && x.pred.equals(both ? "eq" : "ne") && y.pred.equals(x.pred)
-                && x.op(0).ty == y.op(0).ty && x.users.size() == 1 && y.users.size() == 1) {
-            Value bits = insertBefore(i, Instruction.binary(Op.OR, x.op(0), y.op(0)));
+        // (x == 0) && (y == 0) => (x | y) == 0
+        // (x != 0) || (y != 0) => (x | y) != 0
+        if (
+            i.ty == Ty.I1 &&
+            (both || isConst(i.op(1), 1)) &&
+            i.op(0) instanceof Instruction x &&
+            x.op == Op.ICMP &&
+            isConst(x.op(1), 0) &&
+            i.op(both ? 1 : 2) instanceof Instruction y &&
+            y.op == Op.ICMP &&
+            isConst(y.op(1), 0) &&
+            x.pred.equals(both ? "eq" : "ne") &&
+            y.pred.equals(x.pred) &&
+            x.op(0).ty == y.op(0).ty &&
+            x.users.size() == 1 &&
+            y.users.size() == 1
+        ) {
+            Value bits = insertBefore(
+                i,
+                Instruction.binary(Op.OR, x.op(0), y.op(0))
+            );
             return insertBefore(i, Instruction.icmp(x.pred, bits, x.op(1)));
         }
         // Choose the increment independently of the running count.
         // The old count must be used only by this select and its increment.
-        if (i.ty == Ty.I32 && i.op(1) instanceof Instruction a && a.op == Op.ADD
-                && a.users.size() == 1 && a.op(0) == i.op(2) && isConst(a.op(1), 1)
-                && i.op(2).users.size() == 2) {
-            Value bit = insertBefore(i, Instruction.select(i.op(0), Const.i32(1), Const.i32(0)));
+        if (
+            i.ty == Ty.I32 &&
+            i.op(1) instanceof Instruction a &&
+            a.op == Op.ADD &&
+            a.users.size() == 1 &&
+            a.op(0) == i.op(2) &&
+            isConst(a.op(1), 1) &&
+            i.op(2).users.size() == 2
+        ) {
+            Value bit = insertBefore(
+                i,
+                Instruction.select(i.op(0), Const.i32(1), Const.i32(0))
+            );
             return insertBefore(i, Instruction.binary(Op.ADD, i.op(2), bit));
         }
         return null;
@@ -225,6 +321,7 @@ public final class Simplify {
             if (unique == null) {
                 unique = v;
             } else if (!same(unique, v)) {
+                //  消除冗余 PHI
                 return null;
             }
         }
@@ -232,15 +329,24 @@ public final class Simplify {
     }
 
     private Value call(Instruction i) {
-        if (i.callee.name.equals("__spl_pow") && i.op(0) instanceof Const base && i.op(1) instanceof Const exp) {
+        if (
+            i.callee.name.equals("__spl_pow") &&
+            i.op(0) instanceof Const base &&
+            i.op(1) instanceof Const exp
+        ) {
             return Const.i32(Fold.pow((int) base.value, (int) exp.value));
         }
         return null;
     }
 
+    // 消除分支条件取反
     private Value condbr(Instruction i) {
         // br (!c), T, F -> br c, F, T
-        if (i.op(0) instanceof Instruction x && x.op == Op.XOR && isConst(x.op(1), 1)) {
+        if (
+            i.op(0) instanceof Instruction x &&
+            x.op == Op.XOR &&
+            isConst(x.op(1), 1)
+        ) {
             i.setOperand(0, x.op(0));
             java.util.Collections.swap(i.targets, 0, 1);
             mutated = true;

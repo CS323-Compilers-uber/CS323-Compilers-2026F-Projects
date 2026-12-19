@@ -25,7 +25,9 @@ import java.util.Set;
  * A conditional store to a previously accessed location selects the
  * new or old value. A pair of final stores can share a single address. */
 public final class IfConvert {
+
     private static final int MAX_ARM = 16;
+
     private IfConvert() {}
 
     public static boolean run(Function f) {
@@ -43,10 +45,21 @@ public final class IfConvert {
         return changed;
     }
 
-    private static boolean isArm(BasicBlock x, BasicBlock a, Map<BasicBlock, List<BasicBlock>> preds) {
-        if (x == a || preds.get(x).size() != 1 || preds.get(x).get(0) != a) return false;
+    private static boolean isArm(
+        BasicBlock x,
+        BasicBlock a,
+        Map<BasicBlock, List<BasicBlock>> preds
+    ) {
+        if (
+            x == a || preds.get(x).size() != 1 || preds.get(x).get(0) != a
+        ) return false;
         Instruction t = x.terminator();
-        return t != null && t.op == Op.BR && x.phis().isEmpty() && x.insts.size() - 1 <= MAX_ARM;
+        return (
+            t != null &&
+            t.op == Op.BR &&
+            x.phis().isEmpty() &&
+            x.insts.size() - 1 <= MAX_ARM
+        );
     }
 
     private static boolean convert(Function f, BasicBlock a) {
@@ -65,7 +78,11 @@ public final class IfConvert {
         } else if (isArm(e, a, preds) && e.successors().get(0) == t) {
             armFalse = e;
             join = t;
-        } else if (isArm(t, a, preds) && isArm(e, a, preds) && t.successors().get(0) == e.successors().get(0)) {
+        } else if (
+            isArm(t, a, preds) &&
+            isArm(e, a, preds) &&
+            t.successors().get(0) == e.successors().get(0)
+        ) {
             armTrue = t;
             armFalse = e;
             join = t.successors().get(0);
@@ -75,9 +92,18 @@ public final class IfConvert {
         if (join == a) return false;
 
         Set<Value> accessed = accessed(a);
-        Instruction x = finalStore(armTrue), y = finalStore(armFalse);
-        boolean pair = x != null && y != null && Gvn.key((Instruction) x.op(1)).equals(Gvn.key((Instruction) y.op(1)));
-        if (!safe(armTrue, accessed, pair ? x : null) || !safe(armFalse, accessed, pair ? y : null)) return false;
+        Instruction x = finalStore(armTrue),
+            y = finalStore(armFalse);
+        boolean pair =
+            x != null &&
+            y != null &&
+            Gvn.key((Instruction) x.op(1)).equals(
+                Gvn.key((Instruction) y.op(1))
+            );
+        if (
+            !safe(armTrue, accessed, pair ? x : null) ||
+            !safe(armFalse, accessed, pair ? y : null)
+        ) return false;
         Value c = term.op(0);
         hoist(a, term, armTrue, c, true, accessed, pair ? x : null);
         hoist(a, term, armFalse, c, false, accessed, pair ? y : null);
@@ -91,7 +117,8 @@ public final class IfConvert {
             Value whenTrue = phi.incoming(armTrue != null ? armTrue : a);
             Value whenFalse = phi.incoming(armFalse != null ? armFalse : a);
             Value merged = Simplify.same(whenTrue, whenFalse)
-                    ? whenTrue : insert(a, term, Instruction.select(c, whenTrue, whenFalse));
+                ? whenTrue
+                : insert(a, term, Instruction.select(c, whenTrue, whenFalse));
             if (armTrue != null) phi.removeIncoming(armTrue);
             if (armFalse != null) phi.removeIncoming(armFalse);
             phi.removeIncoming(a);
@@ -99,7 +126,7 @@ public final class IfConvert {
         }
         term.erase();
         a.append(Instruction.br(join));
-        for (BasicBlock arm : new BasicBlock[] {armTrue, armFalse}) {
+        for (BasicBlock arm : new BasicBlock[] { armTrue, armFalse }) {
             if (arm == null) continue;
             arm.terminator().erase();
             f.blocks.remove(arm);
@@ -120,25 +147,43 @@ public final class IfConvert {
     private static Instruction finalStore(BasicBlock b) {
         if (b == null || b.insts.size() < 2) return null;
         Instruction i = b.insts.get(b.insts.size() - 2);
-        return i.op == Op.STORE && i.op(0).ty == Ty.I32 && arrayElement(i.op(1)) ? i : null;
+        return i.op == Op.STORE && i.op(0).ty == Ty.I32 && arrayElement(i.op(1))
+            ? i
+            : null;
     }
 
-    private static boolean safe(BasicBlock arm, Set<Value> accessed, Instruction paired) {
+    private static boolean safe(
+        BasicBlock arm,
+        Set<Value> accessed,
+        Instruction paired
+    ) {
         if (arm == null) return true;
         for (Instruction i : arm.insts) {
             if (i.isTerminator()) continue;
             switch (i.op) {
                 case LOAD -> {
                     Value p = i.op(0);
-                    if (!accessed.contains(p) && !Alias.isObject(p) && !arrayElement(p)) return false;
+                    if (
+                        !accessed.contains(p) &&
+                        !Alias.isObject(p) &&
+                        !arrayElement(p)
+                    ) return false;
                 }
                 case STORE -> {
                     if (paired != null) {
                         if (i != paired) return false;
-                    } else if (!accessed.contains(i.op(1)) || arm.insts.contains(i.op(1)) || i.op(0).ty != Ty.I32) return false;
+                    } else if (
+                        !accessed.contains(i.op(1)) ||
+                        arm.insts.contains(i.op(1)) ||
+                        i.op(0).ty != Ty.I32
+                    ) return false;
                 }
                 case SDIV, SREM -> {
-                    if (!(i.op(1) instanceof Const d) || d.value == 0 || d.value == -1) return false;
+                    if (
+                        !(i.op(1) instanceof Const d) ||
+                        d.value == 0 ||
+                        d.value == -1
+                    ) return false;
                 }
                 default -> {
                     if (!i.isPureValue() || i.op == Op.CALL) return false;
@@ -155,37 +200,79 @@ public final class IfConvert {
         for (Instruction i : b.insts) {
             if (i.op == Op.PHI || i.isTerminator()) continue;
             if (i.op != Op.LOAD) {
-                if ((i.op == Op.SDIV || i.op == Op.SREM) && i.op(1) instanceof Const d
-                        && d.value != 0 && d.value != -1) continue;
-                if (!i.isPureValue() || i.op == Op.CALL || i.op == Op.SDIV || i.op == Op.SREM
-                        || i.op == Op.SHL || i.op == Op.ASHR || i.op == Op.LSHR) return 0;
+                if (
+                    (i.op == Op.SDIV || i.op == Op.SREM) &&
+                    i.op(1) instanceof Const d &&
+                    d.value != 0 &&
+                    d.value != -1
+                ) continue;
+                if (
+                    !i.isPureValue() ||
+                    i.op == Op.CALL ||
+                    i.op == Op.SDIV ||
+                    i.op == Op.SREM ||
+                    i.op == Op.SHL ||
+                    i.op == Op.ASHR ||
+                    i.op == Op.LSHR
+                ) return 0;
                 continue;
             }
             Value p = i.op(0);
-            if (p instanceof Instruction q && q.op == Op.SELECT && q.op(0) == cmp) p = q.op(1);
+            if (
+                p instanceof Instruction q &&
+                q.op == Op.SELECT &&
+                q.op(0) == cmp
+            ) p = q.op(1);
             if (!arrayElement(p)) return 0;
             Instruction g = (Instruction) p;
-            long n = Long.parseLong(g.typeText.substring(1, g.typeText.indexOf(" x ")));
-            if (g.op(2) != step && !(g.op(2) instanceof Instruction mask && mask.op == Op.AND
-                    && mask.op(0) == step && Simplify.isConst(mask.op(1), n - 1))) return 0;
+            long n = Long.parseLong(
+                g.typeText.substring(1, g.typeText.indexOf(" x "))
+            );
+            if (
+                g.op(2) != step &&
+                !(
+                    g.op(2) instanceof Instruction mask &&
+                    mask.op == Op.AND &&
+                    mask.op(0) == step &&
+                    Simplify.isConst(mask.op(1), n - 1)
+                )
+            ) return 0;
             limit = Math.min(n, limit);
         }
         return limit == Integer.MAX_VALUE ? 0 : limit;
     }
 
     private static boolean arrayElement(Value p) {
-        return p instanceof Instruction g && g.op == Op.GEP && g.op(0) instanceof Global a
-                && g.numOps() == 3 && Simplify.isConst(g.op(1), 0) && g.op(2).ty == Ty.I32
-                && g.typeText.equals(a.typeText) && a.typeText.matches("\\[[1-9][0-9]* x i(8|32)\\]");
+        return (
+            p instanceof Instruction g &&
+            g.op == Op.GEP &&
+            g.op(0) instanceof Global a &&
+            g.numOps() == 3 &&
+            Simplify.isConst(g.op(1), 0) &&
+            g.op(2).ty == Ty.I32 &&
+            g.typeText.equals(a.typeText) &&
+            a.typeText.matches("\\[[1-9][0-9]* x i(8|32)\\]")
+        );
     }
 
-    private static Instruction insert(BasicBlock a, Instruction before, Instruction i) {
+    private static Instruction insert(
+        BasicBlock a,
+        Instruction before,
+        Instruction i
+    ) {
         a.insertBefore(before, i);
         return i;
     }
 
-    private static void hoist(BasicBlock a, Instruction term, BasicBlock arm, Value c, boolean onTrue,
-                              Set<Value> accessed, Instruction paired) {
+    private static void hoist(
+        BasicBlock a,
+        Instruction term,
+        BasicBlock arm,
+        Value c,
+        boolean onTrue,
+        Set<Value> accessed,
+        Instruction paired
+    ) {
         if (arm == null) return;
         for (Instruction i : new ArrayList<>(arm.insts)) {
             if (i.isTerminator()) continue;
@@ -195,23 +282,51 @@ public final class IfConvert {
                 Value p = i.op(1);
                 Instruction old = insert(a, term, Instruction.load(Ty.I32, p));
                 Instruction chosen = onTrue
-                        ? Instruction.select(c, i.op(0), old) : Instruction.select(c, old, i.op(0));
+                    ? Instruction.select(c, i.op(0), old)
+                    : Instruction.select(c, old, i.op(0));
                 insert(a, term, chosen);
                 i.setOperand(0, chosen);
             }
-            if (i.op == Op.LOAD && arrayElement(i.op(0)) && !accessed.contains(i.op(0))) {
+            if (
+                i.op == Op.LOAD &&
+                arrayElement(i.op(0)) &&
+                !accessed.contains(i.op(0))
+            ) {
                 Instruction g = (Instruction) i.op(0);
                 // Power-of-two lengths allow a mask, independent of the branch.
-                long n = Long.parseLong(g.typeText.substring(1, g.typeText.indexOf(" x ")));
+                long n = Long.parseLong(
+                    g.typeText.substring(1, g.typeText.indexOf(" x "))
+                );
                 if (Long.bitCount(n) == 1) {
-                    Value index = insert(a, term, Instruction.binary(Op.AND, g.op(2), Const.i32(n - 1)));
-                    i.setOperand(0, insert(a, term, Instruction.gep(g.typeText, g.op(0), List.of(g.op(1), index))));
+                    Value index = insert(
+                        a,
+                        term,
+                        Instruction.binary(Op.AND, g.op(2), Const.i32(n - 1))
+                    );
+                    i.setOperand(
+                        0,
+                        insert(
+                            a,
+                            term,
+                            Instruction.gep(
+                                g.typeText,
+                                g.op(0),
+                                List.of(g.op(1), index)
+                            )
+                        )
+                    );
                 } else if (paired == null) {
-                    Instruction p = onTrue ? Instruction.select(c, g, g.op(0)) : Instruction.select(c, g.op(0), g);
+                    Instruction p = onTrue
+                        ? Instruction.select(c, g, g.op(0))
+                        : Instruction.select(c, g.op(0), g);
                     i.setOperand(0, insert(a, term, p));
                 } else {
                     // An in-bounds address is safe even on the skipped arm.
-                    Value valid = insert(a, term, Instruction.icmp("ult", g.op(2), Const.i32(n)));
+                    Value valid = insert(
+                        a,
+                        term,
+                        Instruction.icmp("ult", g.op(2), Const.i32(n))
+                    );
                     Instruction p = Instruction.select(valid, g, g.op(0));
                     i.setOperand(0, insert(a, term, p));
                 }

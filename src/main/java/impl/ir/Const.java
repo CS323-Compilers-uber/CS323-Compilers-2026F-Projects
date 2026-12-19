@@ -2,6 +2,7 @@ package impl.ir;
 
 /** Integer constant; value is kept sign-extended to 64 bits (i1 true is 1). */
 public final class Const extends Value {
+
     public final long value;
 
     private Const(Ty ty, long value) {

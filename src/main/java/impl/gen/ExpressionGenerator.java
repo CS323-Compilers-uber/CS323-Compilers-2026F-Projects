@@ -20,17 +20,22 @@ import java.util.function.Supplier;
 
 /**
  * Translates expressions. visit() returns the rvalue of an expression;
- * location() returns the address of an lvalue (variable, parenthesized
- * lvalue, array element, struct field). Operands are evaluated left to right.
+ * location() returns the address of an lvalue (variable, parenthesized lvalue,
+ * array element, struct field). Operands are evaluated left to right.
  */
 public final class ExpressionGenerator extends SplcBaseVisitor<TypedValue> {
+
     private static final Value ZERO = Const.i32(0);
 
     private final IRBuilder builder;
     private final Runtime runtime;
     private final Supplier<Scope> scope;
 
-    public ExpressionGenerator(IRBuilder builder, Runtime runtime, Supplier<Scope> scope) {
+    public ExpressionGenerator(
+        IRBuilder builder,
+        Runtime runtime,
+        Supplier<Scope> scope
+    ) {
         this.builder = builder;
         this.runtime = runtime;
         this.scope = scope;
@@ -45,7 +50,10 @@ public final class ExpressionGenerator extends SplcBaseVisitor<TypedValue> {
         return builder.icmp("ne", emit(ctx).value(), ZERO);
     }
 
-    /** Writes value into target's storage: a store for int, a byte copy for a struct. */
+    /**
+     * Writes value into target's storage: a store for int, a byte copy for a
+     * struct.
+     */
     public void store(TypedValue target, TypedValue value) {
         if (value.type().isAggregate()) {
             builder.copy(target.value(), value.value(), value.type().size());
@@ -58,13 +66,19 @@ public final class ExpressionGenerator extends SplcBaseVisitor<TypedValue> {
 
     private TypedValue location(Splc.ExpressionContext ctx) {
         if (ctx instanceof Splc.NameExprContext name) {
-            Symbol.Variable variable = (Symbol.Variable) scope.get().resolve(name.Identifier().getText());
+            Symbol.Variable variable = (Symbol.Variable) scope
+                .get()
+                .resolve(name.Identifier().getText());
             return new TypedValue(variable.type(), variable.address());
         }
-        if (ctx instanceof Splc.ParenExprContext paren) return location(paren.expression());
+        if (ctx instanceof Splc.ParenExprContext paren) return location(
+            paren.expression()
+        );
         if (ctx instanceof Splc.IndexExprContext index) return element(index);
         if (ctx instanceof Splc.MemberExprContext member) return field(member);
-        throw new IllegalStateException("not an assignable expression: " + ctx.getText());
+        throw new IllegalStateException(
+            "not an assignable expression: " + ctx.getText()
+        );
     }
 
     /** a[i]: the array (always an address) is evaluated before the index. */
@@ -72,23 +86,39 @@ public final class ExpressionGenerator extends SplcBaseVisitor<TypedValue> {
         TypedValue base = emit(ctx.expression(0));
         TypedValue index = emit(ctx.expression(1));
         SplType.Array array = (SplType.Array) base.type();
-        Value address = builder.gep(array.llvm(), base.value(), ZERO, index.value());
+        Value address = builder.gep(
+            array.llvm(),
+            base.value(),
+            ZERO,
+            index.value()
+        );
         return new TypedValue(array.element(), address);
     }
 
-    /** s.f: the base may be any struct value, e.g. a call result held in a temporary slot. */
+    /**
+     * s.f: the base may be any struct value, e.g. a call result held in a temporary
+     * slot.
+     */
     private TypedValue field(Splc.MemberExprContext ctx) {
         TypedValue base = emit(ctx.expression());
         SplType.Struct struct = (SplType.Struct) base.type();
         SplType.Struct.Field field = struct.field(ctx.Identifier().getText());
-        Value address = builder.gep(struct.llvm(), base.value(), ZERO, Const.i32(field.index()));
+        Value address = builder.gep(
+            struct.llvm(),
+            base.value(),
+            ZERO,
+            Const.i32(field.index())
+        );
         return new TypedValue(field.type(), address);
     }
 
     /** Reading a location: an int is loaded; an aggregate stays its address. */
     private TypedValue load(TypedValue location) {
         if (location.type().isAggregate()) return location;
-        return new TypedValue(SplType.INT, builder.load(Ty.I32, location.value()));
+        return new TypedValue(
+            SplType.INT,
+            builder.load(Ty.I32, location.value())
+        );
     }
 
     // ------------------------------------------------------- primary and postfix
@@ -122,8 +152,10 @@ public final class ExpressionGenerator extends SplcBaseVisitor<TypedValue> {
 
     @Override
     public TypedValue visitCallExpr(Splc.CallExprContext ctx) {
-        List<Splc.ExpressionContext> arguments = ctx.argumentList() == null
-                ? List.of() : ctx.argumentList().expression();
+        List<Splc.ExpressionContext> arguments =
+            ctx.argumentList() == null
+                ? List.of()
+                : ctx.argumentList().expression();
         String name = ctx.Identifier().getText();
         if (scope.get().resolve(name) instanceof Symbol.Function function) {
             return callFunction(function, arguments);
@@ -132,12 +164,15 @@ public final class ExpressionGenerator extends SplcBaseVisitor<TypedValue> {
     }
 
     /**
-     * int is passed by value and an array by address. A struct is passed as
-     * the address of a fresh copy owned by this call, so the callee may modify
-     * its parameter without touching the caller's object. A struct result is
-     * written by the callee into a slot passed as hidden first argument.
+     * int is passed by value and an array by address. A struct is passed as the
+     * address of a fresh copy owned by this call, so the callee may modify its
+     * parameter without touching the caller's object. A struct result is written by
+     * the callee into a slot passed as hidden first argument.
      */
-    private TypedValue callFunction(Symbol.Function function, List<Splc.ExpressionContext> arguments) {
+    private TypedValue callFunction(
+        Symbol.Function function,
+        List<Splc.ExpressionContext> arguments
+    ) {
         List<Value> operands = new ArrayList<>();
         Value resultSlot = null;
         if (function.returnsStruct()) {
@@ -155,18 +190,32 @@ public final class ExpressionGenerator extends SplcBaseVisitor<TypedValue> {
             }
         }
         Instruction call = builder.call(function.ir(), operands);
-        if (resultSlot != null) return new TypedValue(function.returnType(), resultSlot);
+        if (resultSlot != null) return new TypedValue(
+            function.returnType(),
+            resultSlot
+        );
         return new TypedValue(SplType.INT, call);
     }
 
-    /** read() and write(x) are provided by the fixed runtime, not declared in SPL. */
-    private TypedValue callRuntime(String name, List<Splc.ExpressionContext> arguments) {
+    /**
+     * read() and write(x) are provided by the fixed runtime, not declared in SPL.
+     */
+    private TypedValue callRuntime(
+        String name,
+        List<Splc.ExpressionContext> arguments
+    ) {
         if (name.equals("read")) {
-            return new TypedValue(SplType.INT, builder.call(runtime.read(), List.of()));
+            return new TypedValue(
+                SplType.INT,
+                builder.call(runtime.read(), List.of())
+            );
         }
         if (name.equals("write")) {
             TypedValue value = emit(arguments.get(0));
-            return new TypedValue(SplType.INT, builder.call(runtime.write(), List.of(value.value())));
+            return new TypedValue(
+                SplType.INT,
+                builder.call(runtime.write(), List.of(value.value()))
+            );
         }
         throw new IllegalStateException("unknown function: " + name);
     }
@@ -177,7 +226,10 @@ public final class ExpressionGenerator extends SplcBaseVisitor<TypedValue> {
     public TypedValue visitPowExpr(Splc.PowExprContext ctx) {
         TypedValue base = emit(ctx.expression(0));
         TypedValue exponent = emit(ctx.expression(1));
-        return new TypedValue(SplType.INT, builder.call(runtime.pow(), List.of(base.value(), exponent.value())));
+        return new TypedValue(
+            SplType.INT,
+            builder.call(runtime.pow(), List.of(base.value(), exponent.value()))
+        );
     }
 
     @Override
@@ -185,7 +237,10 @@ public final class ExpressionGenerator extends SplcBaseVisitor<TypedValue> {
         TypedValue operand = emit(ctx.expression());
         return switch (ctx.op.getType()) {
             case Splc.PLUS -> operand;
-            case Splc.MINUS -> new TypedValue(SplType.INT, builder.binary(Op.SUB, ZERO, operand.value()));
+            case Splc.MINUS -> new TypedValue(
+                SplType.INT,
+                builder.binary(Op.SUB, ZERO, operand.value())
+            );
             default -> bool(builder.icmp("eq", operand.value(), ZERO));
         };
     }
@@ -202,7 +257,11 @@ public final class ExpressionGenerator extends SplcBaseVisitor<TypedValue> {
 
     @Override
     public TypedValue visitAddSubExpr(Splc.AddSubExprContext ctx) {
-        return arithmetic(ctx.op.getType() == Splc.PLUS ? Op.ADD : Op.SUB, ctx.expression(0), ctx.expression(1));
+        return arithmetic(
+            ctx.op.getType() == Splc.PLUS ? Op.ADD : Op.SUB,
+            ctx.expression(0),
+            ctx.expression(1)
+        );
     }
 
     @Override
@@ -218,7 +277,11 @@ public final class ExpressionGenerator extends SplcBaseVisitor<TypedValue> {
 
     @Override
     public TypedValue visitEqualityExpr(Splc.EqualityExprContext ctx) {
-        return compare(ctx.op.getType() == Splc.EQ ? "eq" : "ne", ctx.expression(0), ctx.expression(1));
+        return compare(
+            ctx.op.getType() == Splc.EQ ? "eq" : "ne",
+            ctx.expression(0),
+            ctx.expression(1)
+        );
     }
 
     @Override
@@ -232,9 +295,9 @@ public final class ExpressionGenerator extends SplcBaseVisitor<TypedValue> {
     }
 
     /**
-     * The target's address is computed before the right-hand side is
-     * evaluated. The result is the assigned value (int) or the target object
-     * (struct), so a = b = c works.
+     * The target's address is computed before the right-hand side is evaluated. The
+     * result is the assigned value (int) or the target object (struct), so a = b =
+     * c works.
      */
     @Override
     public TypedValue visitAssignExpr(Splc.AssignExprContext ctx) {
@@ -244,13 +307,24 @@ public final class ExpressionGenerator extends SplcBaseVisitor<TypedValue> {
         return value.type().isAggregate() ? target : value;
     }
 
-    private TypedValue arithmetic(Op op, Splc.ExpressionContext left, Splc.ExpressionContext right) {
+    private TypedValue arithmetic(
+        Op op,
+        Splc.ExpressionContext left,
+        Splc.ExpressionContext right
+    ) {
         TypedValue a = emit(left);
         TypedValue b = emit(right);
-        return new TypedValue(SplType.INT, builder.binary(op, a.value(), b.value()));
+        return new TypedValue(
+            SplType.INT,
+            builder.binary(op, a.value(), b.value())
+        );
     }
 
-    private TypedValue compare(String predicate, Splc.ExpressionContext left, Splc.ExpressionContext right) {
+    private TypedValue compare(
+        String predicate,
+        Splc.ExpressionContext left,
+        Splc.ExpressionContext right
+    ) {
         TypedValue a = emit(left);
         TypedValue b = emit(right);
         return bool(builder.icmp(predicate, a.value(), b.value()));
@@ -262,11 +336,15 @@ public final class ExpressionGenerator extends SplcBaseVisitor<TypedValue> {
     }
 
     /**
-     * a && b, a || b: b is evaluated only when a does not decide the result.
-     * The join block merges the two incoming edges with a phi: the value
-     * decided by a, or the truth value of b.
+     * a && b, a || b: b is evaluated only when a does not decide the result. The
+     * join block merges the two incoming edges with a phi: the value decided by a,
+     * or the truth value of b.
      */
-    private TypedValue shortCircuit(Splc.ExpressionContext left, Splc.ExpressionContext right, boolean isAnd) {
+    private TypedValue shortCircuit(
+        Splc.ExpressionContext left,
+        Splc.ExpressionContext right,
+        boolean isAnd
+    ) {
         String prefix = isAnd ? "and" : "or";
         BasicBlock rightBlock = builder.newBlock(prefix + ".rhs");
         BasicBlock endBlock = builder.newBlock(prefix + ".end");

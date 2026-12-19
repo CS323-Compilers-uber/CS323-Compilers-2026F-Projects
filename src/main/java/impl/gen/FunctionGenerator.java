@@ -14,8 +14,11 @@ import impl.types.SplType;
 import impl.types.TypeTable;
 import java.util.List;
 
-/** Translates one function definition: parameters, statements and control flow. */
+/**
+ * Translates one function definition: parameters, statements and control flow.
+ */
 public final class FunctionGenerator extends SplcBaseVisitor<Void> {
+
     private final TypeTable types;
     private final Symbol.Function function;
     private final IRBuilder builder;
@@ -23,19 +26,28 @@ public final class FunctionGenerator extends SplcBaseVisitor<Void> {
     private Scope scope;
     private Value returnSlot;
 
-    public FunctionGenerator(TypeTable types, Scope globals, Symbol.Function function, Runtime runtime) {
+    public FunctionGenerator(
+        TypeTable types,
+        Scope globals,
+        Symbol.Function function,
+        Runtime runtime
+    ) {
         this.types = types;
         this.function = function;
         this.builder = new IRBuilder(function.ir(), runtime);
         // Parameters and the outermost locals of the body share one scope.
         this.scope = new Scope(globals);
-        this.expressions = new ExpressionGenerator(builder, runtime, () -> scope);
+        this.expressions = new ExpressionGenerator(
+            builder,
+            runtime,
+            () -> scope
+        );
     }
 
     /**
      * An int parameter is copied into its own alloca, so assigning to it never
-     * affects the caller. A struct parameter already points to a copy made by
-     * the caller; an array parameter points to the caller's array.
+     * affects the caller. A struct parameter already points to a copy made by the
+     * caller; an array parameter points to the caller's array.
      */
     public void generate(Splc.FunctionDefContext ctx) {
         impl.ir.Function ir = function.ir();
@@ -43,9 +55,15 @@ public final class FunctionGenerator extends SplcBaseVisitor<Void> {
             returnSlot = ir.addParam(Ty.PTR, "ret");
         }
         if (ctx.parameterList() != null) {
-            List<Splc.ParameterContext> declared = ctx.parameterList().parameter();
+            List<Splc.ParameterContext> declared = ctx
+                .parameterList()
+                .parameter();
             for (int i = 0; i < declared.size(); i++) {
-                String name = declared.get(i).variableDecl().Identifier().getText();
+                String name = declared
+                    .get(i)
+                    .variableDecl()
+                    .Identifier()
+                    .getText();
                 SplType type = function.parameterTypes().get(i);
                 Value address;
                 if (type.isAggregate()) {
@@ -61,7 +79,8 @@ public final class FunctionGenerator extends SplcBaseVisitor<Void> {
         for (Splc.StatementContext statement : ctx.block().statement()) {
             visit(statement);
         }
-        // A path that falls off the end of the body returns 0 (or nothing for a struct).
+        // A path that falls off the end of the body returns 0 (or nothing for a
+        // struct).
         builder.finish(function.returnsStruct() ? null : Const.i32(0));
     }
 
@@ -76,9 +95,9 @@ public final class FunctionGenerator extends SplcBaseVisitor<Void> {
     }
 
     /**
-     * The variable is visible in its own initializer. It is zeroed each time
-     * the declaration executes, so it never holds a value from an earlier
-     * loop iteration.
+     * The variable is visible in its own initializer. It is zeroed each time the
+     * declaration executes, so it never holds a value from an earlier loop
+     * iteration.
      */
     @Override
     public Void visitLocalVarDef(Splc.LocalVarDefContext ctx) {
@@ -93,7 +112,10 @@ public final class FunctionGenerator extends SplcBaseVisitor<Void> {
             builder.store(Const.i32(0), address);
         }
         if (ctx.expression() != null) {
-            expressions.store(new TypedValue(type, address), expressions.emit(ctx.expression()));
+            expressions.store(
+                new TypedValue(type, address),
+                expressions.emit(ctx.expression())
+            );
         }
         return null;
     }
@@ -102,9 +124,14 @@ public final class FunctionGenerator extends SplcBaseVisitor<Void> {
     public Void visitIfStatement(Splc.IfStatementContext ctx) {
         Value condition = expressions.condition(ctx.expression());
         BasicBlock thenBlock = builder.newBlock("if.then");
-        BasicBlock elseBlock = ctx.ELSE() != null ? builder.newBlock("if.else") : null;
+        BasicBlock elseBlock =
+            ctx.ELSE() != null ? builder.newBlock("if.else") : null;
         BasicBlock endBlock = builder.newBlock("if.end");
-        builder.branch(condition, thenBlock, elseBlock != null ? elseBlock : endBlock);
+        builder.branch(
+            condition,
+            thenBlock,
+            elseBlock != null ? elseBlock : endBlock
+        );
 
         builder.startBlock(thenBlock);
         visit(ctx.block(0));
@@ -120,21 +147,29 @@ public final class FunctionGenerator extends SplcBaseVisitor<Void> {
     }
 
     /**
-     * Rotated loop: while (c) S  is emitted as  if (c) { do S while (c) }.
-     * The condition is evaluated exactly when the original loop would
-     * evaluate it, but the test at the bottom shares a block with the end of
-     * the body, so one iteration of a straight-line body is a single block.
+     * Rotated loop: while (c) S is emitted as if (c) { do S while (c) }. The
+     * condition is evaluated exactly when the original loop would evaluate it, but
+     * the test at the bottom shares a block with the end of the body, so one
+     * iteration of a straight-line body is a single block.
      */
     @Override
     public Void visitWhileStatement(Splc.WhileStatementContext ctx) {
         BasicBlock bodyBlock = builder.newBlock("while.body");
         BasicBlock endBlock = builder.newBlock("while.end");
 
-        builder.branch(expressions.condition(ctx.expression()), bodyBlock, endBlock);
+        builder.branch(
+            expressions.condition(ctx.expression()),
+            bodyBlock,
+            endBlock
+        );
 
         builder.startBlock(bodyBlock);
         visit(ctx.block());
-        builder.branch(expressions.condition(ctx.expression()), bodyBlock, endBlock);
+        builder.branch(
+            expressions.condition(ctx.expression()),
+            bodyBlock,
+            endBlock
+        );
 
         builder.startBlock(endBlock);
         return null;

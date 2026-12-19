@@ -4,8 +4,11 @@ import impl.ir.Function;
 import impl.ir.Module;
 import impl.ir.Runtime;
 
-/** Build SSA first. Unroll before lowering divisions so the loop stays small. */
+/**
+ * Build SSA first. Unroll before lowering divisions so the loop stays small.
+ */
 public final class Optimizer {
+
     private final Module module;
 
     public Optimizer(Module module, Runtime runtime) {

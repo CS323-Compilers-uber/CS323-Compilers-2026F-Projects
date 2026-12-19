@@ -40,9 +40,11 @@ public final class OffsetGeps {
 
     public static boolean run(Function f) {
         boolean changed = false;
+        // 遍历每个基本块
         for (BasicBlock b : f.blocks) {
             // Last address first: a final address is matched while the
             // addresses it is built from still have their original shape.
+            // 倒序遍历 GEP
             for (int at = b.insts.size() - 1; at > 0; at--) {
                 if (at >= b.insts.size()) continue;
                 Instruction g = b.insts.get(at);
@@ -53,11 +55,13 @@ public final class OffsetGeps {
                     if (h.op != Op.GEP || h.users.isEmpty()) continue;
                     Step step = step(g, h);
                     if (step == null) continue;
+                    // 创建新的 GEP
                     Instruction n = Instruction.gep(
                         step.element,
                         h,
                         List.of(Const.of(Ty.I64, step.delta))
                     );
+                    // 替换旧指令
                     b.insertBefore(g, n);
                     g.replaceAllUsesWith(n);
                     g.erase();
@@ -87,7 +91,9 @@ public final class OffsetGeps {
         Step found = null;
         Value p = g;
         Value q = h;
+        // 沿着 GEP 链向上寻找
         for (int depth = 0; depth < MAX_DEPTH; depth++) {
+            // 判断是否到达共同基地址
             if (p == q) return found;
             if (!isShaped(p) || !isShaped(q)) return null;
             Instruction x = (Instruction) p;
@@ -95,12 +101,15 @@ public final class OffsetGeps {
             if (!x.typeText.equals(y.typeText)) return null;
             Value i = x.op(2);
             Value j = y.op(2);
+            // 比较当前层的下标
             if (!Simplify.same(i, j)) {
                 // Indices x + c1 and x + c2 over the same non-constant x.
                 Value base = base(i);
+                // 判断两个下标是否共享同一个变量部分
                 if (base == null || base != base(j)) return null;
                 long c1 = offset(i);
                 long c2 = offset(j);
+                // 计算偏移量
                 if (c1 != c2) {
                     String element = element(x.typeText);
                     if (

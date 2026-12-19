@@ -42,12 +42,17 @@ public final class PointerIv {
         boolean changed = false;
         Map<BasicBlock, List<BasicBlock>> preds = f.predecessors();
         for (BasicBlock b : f.blocks) {
+            // 找到单基本块循环
             Instruction term = b.terminator();
+            // 当前基本块有终结指令。
+            // 终结指令是条件跳转。
+            // 跳转目标包含当前基本块自己。
             if (
                 term == null ||
                 term.op != Op.CONDBR ||
                 !term.targets.contains(b)
             ) continue;
+            // 找到循环外的前驱
             List<BasicBlock> ps = preds.get(b);
             if (ps.size() != 2) continue;
             BasicBlock pre = ps.get(0) == b ? ps.get(1) : ps.get(0);
@@ -55,6 +60,7 @@ public final class PointerIv {
             // Cache invariant row addresses before the loop. Loads and stores stay in
             // order.
             // This also makes the row base available to pointer induction below.
+            // 提取循环不变的行地址
             for (Instruction g : new ArrayList<>(b.insts)) {
                 if (g.op != Op.GEP || !g.typeText.contains(" x [")) continue;
                 if (
@@ -71,6 +77,7 @@ public final class PointerIv {
             for (Instruction iv : b.phis()) {
                 Long step = iv.ty == Ty.I32 ? offset(iv.incoming(b), iv) : null;
                 if (step == null || step == 0) continue;
+                // 识别归纳变量
                 for (Instruction g : new ArrayList<>(b.insts)) {
                     if (g.block == b && g.op == Op.GEP) changed |= rewrite(
                         b,
@@ -92,9 +99,11 @@ public final class PointerIv {
         long step,
         Instruction g
     ) {
+        //  判断地址是否依赖归纳变量
         int last = g.numOps() - 1;
         Long c = last < 1 ? null : offset(g.op(last), iv);
         if (c == null) return false;
+        // 检查其他操作数是否循环不变
         for (int o = 0; o < last; o++) {
             if (g.op(o) instanceof Instruction x && x.block == b) return false;
         }
@@ -115,6 +124,8 @@ public final class PointerIv {
                 !(cell.op(2) instanceof Instruction col && col.block == b)
             ) address = cell;
         }
+        // 至少有两个使用者
+        // 地址确实被访问
         if (address.users.size() < 2 || !accessed(address, b)) return false;
 
         Instruction at = pre.terminator();
@@ -124,9 +135,11 @@ public final class PointerIv {
             pre.insertBefore(at, sum);
             start = sum;
         }
+        // 复制原来的 GEP，将索引替换成初始下标，然后放在循环外
         Instruction first = g.copy();
         first.setOperand(last, start);
         pre.insertBefore(at, first);
+        // 固定列访问
         if (address != g) {
             Instruction cell = address.copy();
             cell.setOperand(0, first);
@@ -135,12 +148,15 @@ public final class PointerIv {
         }
         Instruction p = Instruction.phi(g.ty);
         b.insert(0, p);
+        // 创建指针更新指令
         Instruction next = Instruction.gep(
             stride,
             p,
             List.of(Const.of(Ty.I64, step))
         );
+        // 指针更新放在循环跳转之前
         b.insertBefore(b.terminator(), next);
+        // 补充 phi 的两个来源
         p.addIncoming(first, pre);
         p.addIncoming(next, b);
         address.replaceAllUsesWith(p);

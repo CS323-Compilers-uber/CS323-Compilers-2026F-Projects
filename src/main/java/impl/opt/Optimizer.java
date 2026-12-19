@@ -42,7 +42,7 @@ public final class Optimizer {
             if (StrengthReduce.run(f, true)) cleanValues(f);
             OffsetGeps.run(f);
             PointerIv.run(f);
-            Mem2Reg.lowerPhis(f);
+            DemotePhis.run(f);
         }
     }
 

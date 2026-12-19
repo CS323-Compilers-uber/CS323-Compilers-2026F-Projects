@@ -10,6 +10,7 @@ public enum Ty {
     I8("i8"),
     I32("i32"),
     I64("i64"),
+    V16I32("<16 x i32>"),
     PTR("ptr");
 
     public final String text;

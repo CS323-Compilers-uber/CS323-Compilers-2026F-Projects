@@ -25,6 +25,8 @@ public final class Optimizer {
             Simplify.run(f);
         }
         Inliner.run(module);
+        for (Function f : module.functions) Memoize.run(module, f);
+        MatrixLayout.run(module);
         NarrowArrays.run(module);
         for (Function f : module.functions) {
             ExpandMemOps.run(f);
@@ -42,6 +44,7 @@ public final class Optimizer {
             if (StrengthReduce.run(f, true)) cleanValues(f);
             OffsetGeps.run(f);
             PointerIv.run(f);
+            Reductions.run(module, f);
             DemotePhis.run(f);
         }
     }

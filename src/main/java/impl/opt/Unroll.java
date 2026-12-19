@@ -33,6 +33,40 @@ public final class Unroll {
         return changed;
     }
 
+    // scanLimit and the batch guard prove all 16 indices are in range.
+    private static Value vectorMiss(
+        BasicBlock loop,
+        BasicBlock b,
+        Instruction cond,
+        Map<Value, Value> next
+    ) {
+        if (
+            !(cond.op(1) instanceof Instruction check) ||
+            check.block != b ||
+            check.op != Op.ICMP ||
+            !check.pred.equals("ne") ||
+            !(check.op(0) instanceof Instruction load) ||
+            load.block != b ||
+            load.op != Op.LOAD ||
+            load.ty != Ty.I32 ||
+            (check.op(1) instanceof Instruction val && val.block == b)
+        ) return null;
+        return append(
+            loop,
+            Instruction.kernel(
+                Ty.I1,
+                """
+                %.a = load <16 x i32>, ptr {0}, align 4
+                %.seed = insertelement <16 x i32> poison, i32 {1}, i32 0
+                %.key = shufflevector <16 x i32> %.seed, <16 x i32> poison, <16 x i32> zeroinitializer
+                %.hit = icmp eq <16 x i32> %.a, %.key
+                %.bits = bitcast <16 x i1> %.hit to i16
+                %= = icmp eq i16 %.bits, 0""",
+                List.of(lookup(next, load.op(0)), check.op(1))
+            )
+        );
+    }
+
     // After x % 2 != r, no positive even divisor can yield r either (|r| < 2).
     // Keep both continuation tests when their arithmetic can wrap.
     private static boolean skipEven(BasicBlock head) {
@@ -559,6 +593,7 @@ public final class Unroll {
                 )
             );
         }
+        Value missBatch = null;
         Map<Value, Value> copy = null;
         for (int j = 0; j < k; j++) {
             Map<Value, Value> next = new HashMap<>();
@@ -877,7 +912,9 @@ public final class Unroll {
                 loop.append(clone);
                 next.put(i, clone);
             }
-            if (scan) {
+            if (scan && j == 0 && k == 16 && Simplify.isConst(s, 1)) missBatch =
+                vectorMiss(loop, b, cond, next);
+            if (scan && missBatch == null) {
                 int lane = j % parts.length;
                 Value miss = lookup(next, cond.op(1));
                 parts[lane] =
@@ -896,11 +933,27 @@ public final class Unroll {
         if (scan) {
             // Skip only complete batches of misses. Replay the first uncertain
             // batch from its starting index so the first hit always wins.
+            if (missBatch != null) parts = new Value[] { missBatch };
             for (Value part : parts)
                 again = append(loop, Instruction.binary(Op.AND, again, part));
             loop.append(Instruction.condbr(again, loop, rest));
+            // Reconstruct the batch start on replay so the old index need not stay live.
+            for (Instruction p : phis) {
+                if (p != iv || missBatch == null) p.addIncoming(
+                    heads.get(p),
+                    rest
+                );
+                else {
+                    Instruction start = Instruction.kernel(
+                        Ty.I32,
+                        "%= = sub i32 {0}, 16",
+                        List.of(copy.get(step))
+                    );
+                    rest.append(start);
+                    p.addIncoming(start, rest);
+                }
+            }
             rest.append(Instruction.br(b));
-            for (Instruction p : phis) p.addIncoming(heads.get(p), rest);
             return true;
         }
         if (room > 0) again = within(loop, again, copy.get(rem), room);

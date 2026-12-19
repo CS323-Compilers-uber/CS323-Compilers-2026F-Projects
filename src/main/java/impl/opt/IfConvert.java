@@ -234,6 +234,7 @@ public final class IfConvert {
                     g.op(2) instanceof Instruction mask &&
                     mask.op == Op.AND &&
                     mask.op(0) == step &&
+                    Long.bitCount(n) == 1 &&
                     Simplify.isConst(mask.op(1), n - 1)
                 )
             ) return 0;

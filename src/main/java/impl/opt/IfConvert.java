@@ -166,7 +166,8 @@ public final class IfConvert {
                     if (
                         !accessed.contains(p) &&
                         !Alias.isObject(p) &&
-                        !arrayElement(p)
+                        !arrayElement(p) &&
+                        matrixRow(p) == null
                     ) return false;
                 }
                 case STORE -> {
@@ -255,6 +256,33 @@ public final class IfConvert {
         );
     }
 
+    /** The row address m[i] if p is the element m[i][j] of a global int matrix, else null. */
+    private static Instruction matrixRow(Value p) {
+        return (
+            p instanceof Instruction g &&
+            g.op == Op.GEP &&
+            g.numOps() == 3 &&
+            Simplify.isConst(g.op(1), 0) &&
+            g.op(2).ty == Ty.I32 &&
+            g.op(0) instanceof Instruction row &&
+            row.op == Op.GEP &&
+            row.op(0) instanceof Global a &&
+            row.numOps() == 3 &&
+            Simplify.isConst(row.op(1), 0) &&
+            row.op(2).ty == Ty.I32 &&
+            row.typeText.equals(a.typeText) &&
+            a.typeText.matches("\\[[1-9][0-9]* x \\[[1-9][0-9]* x i32\\]\\]") &&
+            a.typeText.endsWith(" x " + g.typeText + "]")
+        ) ? row : null;
+    }
+
+    /** index <u length, for the outer dimension of an array type. */
+    private static Instruction inRange(Instruction address) {
+        String type = address.typeText;
+        long n = Long.parseLong(type.substring(1, type.indexOf(" x ")));
+        return Instruction.icmp("ult", address.op(2), Const.i32(n));
+    }
+
     private static Instruction insert(
         BasicBlock a,
         Instruction before,
@@ -315,7 +343,13 @@ public final class IfConvert {
                             )
                         )
                     );
-                } else if (paired == null) {
+                } else if (
+                    paired == null &&
+                    c instanceof Instruction q &&
+                    q.op == Op.ICMP &&
+                    q.op(0) == g.op(2)
+                ) {
+                    // The branch tests this index. Any other condition would make the load wait for it.
                     Instruction p = onTrue
                         ? Instruction.select(c, g, g.op(0))
                         : Instruction.select(c, g.op(0), g);
@@ -330,6 +364,24 @@ public final class IfConvert {
                     Instruction p = Instruction.select(valid, g, g.op(0));
                     i.setOperand(0, insert(a, term, p));
                 }
+            }
+            Instruction row = i.op == Op.LOAD ? matrixRow(i.op(0)) : null;
+            if (row != null && !accessed.contains(i.op(0))) {
+                // Both indices in range make the address valid on the skipped path too.
+                Instruction g = (Instruction) i.op(0);
+                Value valid = insert(
+                    a,
+                    term,
+                    Instruction.binary(
+                        Op.AND,
+                        insert(a, term, inRange(row)),
+                        insert(a, term, inRange(g))
+                    )
+                );
+                i.setOperand(
+                    0,
+                    insert(a, term, Instruction.select(valid, g, row.op(0)))
+                );
             }
             a.insertBefore(term, i);
         }

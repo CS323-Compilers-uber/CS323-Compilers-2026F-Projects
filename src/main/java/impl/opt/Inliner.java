@@ -20,13 +20,15 @@ public final class Inliner {
     private Inliner() {}
 
     public static void run(Module module) {
+        var shortRecursions = new HashSet<Function>();
         var tailLoops = new HashSet<Function>();
         var unknownSeeds = new HashSet<Value>();
         for (Function f : module.functions) for (Instruction c : calls(f))
             for (int k = 0; c.callee != f && k < c.numOps(); k++)
                 if (Bounds.upper(c.op(k), 4) < 0) unknownSeeds.add(c.callee.params.get(k));
         for (Function f : module.functions) {
-            if (turnTailCallIntoLoop(f, unknownSeeds)) tailLoops.add(f);
+            if (hasEuclideanStep(f)) shortRecursions.add(f);
+            else if (turnTailCallIntoLoop(f, unknownSeeds)) tailLoops.add(f);
             for (Instruction call : calls(f)) {
                 Function g = call.callee;
                 // Allow phis for the small tail loops built above.
@@ -44,7 +46,8 @@ public final class Inliner {
             if (f.name.equals("main0") || f.params.size() > 2
                     || f.entry().insts.stream().anyMatch(i -> i.op == Op.ALLOCA)) continue;
             // Constant quotients compose across calls. Cap other trees at four copies per round.
-            for (int round = 0; round < 4; round++) {
+            int rounds = shortRecursions.contains(f) ? 3 : 4;
+            for (int round = 0; round < rounds; round++) {
                 List<Instruction> sites = calls(f).stream().filter(i -> i.callee == f).toList();
                 if (sites.isEmpty() || sites.size() > 16 || f.instructionCount() > (sites.size() == 1 ? 120 : 200)) break;
                 if (sites.size() > 4 && sites.stream().flatMap(i -> i.operands().stream()).noneMatch(v ->
@@ -53,6 +56,28 @@ public final class Inliner {
                 for (int k = 0; k < sites.size(); k++) inline(f, sites.get(k), bodies.get(k));
             }
         }
+    }
+
+    // With a zero guard, (a,b) -> (b,a%b) strictly reduces the divisor's magnitude.
+    // Three doublings cover eight steps without loop-carried phi copies at -O0.
+    private static boolean hasEuclideanStep(Function f) {
+        if (f.params.size() != 2 || f.retTy != Ty.I32 || f.blocks.size() != 3) return false;
+        Instruction branch = f.entry().terminator();
+        if (branch.op != Op.CONDBR || !(branch.op(0) instanceof Instruction cmp)
+                || cmp.op != Op.ICMP || !Simplify.isConst(cmp.op(1), 0)
+                || !(cmp.pred.equals("eq") || cmp.pred.equals("ne"))) return false;
+        int zero = cmp.pred.equals("eq") ? 0 : 1;
+        if (branch.targets.get(zero).terminator().op != Op.RET) return false;
+        BasicBlock step = branch.targets.get(1 - zero);
+        Instruction ret = step.terminator();
+        if (ret.op != Op.RET || !(ret.op(0) instanceof Instruction call)
+                || call.op != Op.CALL || call.callee != f || call.block != step
+                || step.insts.get(step.insts.size() - 2) != call || calls(f).size() != 1) return false;
+        int d = cmp.op(0) == f.params.get(0) ? 0 : 1;
+        Value divisor = f.params.get(d), dividend = f.params.get(1 - d);
+        return cmp.op(0) == divisor && call.op(1 - d) == divisor
+                && call.op(d) instanceof Instruction rem && rem.op == Op.SREM
+                && rem.op(0) == dividend && rem.op(1) == divisor;
     }
 
     // A direct return of the self-call needs no new stack frame.
